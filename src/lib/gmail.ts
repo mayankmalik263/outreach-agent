@@ -2,8 +2,11 @@
 import { db } from "./db";
 import { env } from "./env";
 
-// gmail.send only lets the app send mail. It cannot read your inbox.
-const GMAIL_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/gmail.send"];
+// gmail.send lets the app send mail. gmail.metadata lets it see who wrote each message in a thread
+// (for the reply check), but NOT the text of any email.
+export const SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
+export const METADATA_SCOPE = "https://www.googleapis.com/auth/gmail.metadata";
+const GMAIL_SCOPES = ["openid", "email", SEND_SCOPE, METADATA_SCOPE];
 // Owner sign-in only needs the email address.
 const SIGNIN_SCOPES = ["openid", "email"];
 
@@ -71,14 +74,58 @@ export async function connectGmail(code: string): Promise<string> {
   const email = await userEmail(tokens.access_token);
   const { error } = await db()
     .from("gmail_accounts")
-    .upsert({ id: 1, email, refresh_token: tokens.refresh_token, updated_at: new Date().toISOString() });
+    .upsert({
+      id: 1,
+      email,
+      refresh_token: tokens.refresh_token,
+      scopes: typeof tokens.scope === "string" ? tokens.scope : null,
+      updated_at: new Date().toISOString(),
+    });
   if (error) throw new Error(`Could not save the Gmail account: ${error.message}`);
   return email;
 }
 
-export async function connectedGmail(): Promise<{ email: string; refresh_token: string } | null> {
-  const { data } = await db().from("gmail_accounts").select("email, refresh_token").eq("id", 1).maybeSingle();
+export type GmailAccount = { email: string; refresh_token: string; scopes: string | null };
+
+export async function connectedGmail(): Promise<GmailAccount | null> {
+  const { data, error } = await db().from("gmail_accounts").select("email, refresh_token, scopes").eq("id", 1).maybeSingle();
+  if (error && /scopes/.test(error.message)) {
+    // Migration 003 is not applied yet. Fall back to the old columns.
+    const old = await db().from("gmail_accounts").select("email, refresh_token").eq("id", 1).maybeSingle();
+    return old.data ? { ...old.data, scopes: null } : null;
+  }
   return data ?? null;
+}
+
+export const canReadMetadata = (a: GmailAccount | null) => Boolean(a?.scopes?.includes(METADATA_SCOPE));
+
+async function accessToken(account: GmailAccount): Promise<string> {
+  const { access_token } = await tokenRequest({ refresh_token: account.refresh_token, grant_type: "refresh_token" });
+  return access_token;
+}
+
+async function gmailGet(token: string, path: string): Promise<any> {
+  const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = await res.json();
+  if (!res.ok) throw new Error(`Gmail ${path.split("?")[0]} failed: ${json.error?.message ?? res.status}`);
+  return json;
+}
+
+export type ThreadMessage = { id: string; from: string; date: number; messageId: string | null };
+
+// Who wrote each message in a thread, and when. Needs the gmail.metadata scope. Reads no email text.
+export async function threadMessages(threadId: string): Promise<ThreadMessage[]> {
+  const account = await connectedGmail();
+  if (!account) throw new Error("Gmail is not connected.");
+  if (!canReadMetadata(account)) throw new Error("Reconnect Gmail in the dashboard to allow the reply check (gmail.metadata).");
+  const token = await accessToken(account);
+  const t = await gmailGet(token, `threads/${threadId}?format=metadata&metadataHeaders=From&metadataHeaders=Message-ID`);
+  return ((t.messages ?? []) as any[]).map((m) => {
+    const h = (name: string) => (m.payload?.headers ?? []).find((x: any) => String(x.name).toLowerCase() === name)?.value ?? null;
+    return { id: m.id, from: String(h("from") ?? ""), date: Number(m.internalDate ?? 0), messageId: h("message-id") };
+  });
 }
 
 function encodeHeader(value: string): string {
@@ -90,19 +137,29 @@ function base64url(input: string): string {
   return Buffer.from(input, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-export async function sendEmail(msg: { to: string; subject: string; body: string }): Promise<{ id: string; threadId: string }> {
+export type OutgoingEmail = {
+  to: string;
+  subject: string;
+  body: string;
+  // For a follow-up in the same thread:
+  threadId?: string | null;
+  inReplyTo?: string | null;
+};
+
+export async function sendEmail(msg: OutgoingEmail): Promise<{ id: string; threadId: string; messageId: string }> {
   const account = await connectedGmail();
   if (!account) throw new Error("Gmail is not connected. Open the dashboard and click Connect Gmail.");
-  const { access_token } = await tokenRequest({
-    refresh_token: account.refresh_token,
-    grant_type: "refresh_token",
-  });
+  const access_token = await accessToken(account);
   const fromName = process.env.SENDER_NAME ?? "";
   const from = fromName ? `${encodeHeader(fromName)} <${account.email}>` : account.email;
+  // Our own Message-ID, so a follow-up can point to this email (In-Reply-To) even without read access.
+  let messageId = `<${crypto.randomUUID()}@${account.email.split("@")[1] ?? "mail.local"}>`;
   const raw = [
     `From: ${from}`,
     `To: ${msg.to}`,
     `Subject: ${encodeHeader(msg.subject)}`,
+    `Message-ID: ${messageId}`,
+    ...(msg.inReplyTo ? [`In-Reply-To: ${msg.inReplyTo}`, `References: ${msg.inReplyTo}`] : []),
     "MIME-Version: 1.0",
     "Content-Type: text/plain; charset=UTF-8",
     "Content-Transfer-Encoding: 8bit",
@@ -112,9 +169,19 @@ export async function sendEmail(msg: { to: string; subject: string; body: string
   const res = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
     method: "POST",
     headers: { Authorization: `Bearer ${access_token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ raw: base64url(raw) }),
+    body: JSON.stringify({ raw: base64url(raw), ...(msg.threadId ? { threadId: msg.threadId } : {}) }),
   });
   const json = await res.json();
   if (!res.ok) throw new Error(`Gmail send failed: ${json.error?.message ?? res.status}`);
-  return { id: json.id, threadId: json.threadId };
+  // Gmail can replace the Message-ID. With read access, store the real one.
+  if (canReadMetadata(account)) {
+    try {
+      const m = await gmailGet(access_token, `messages/${json.id}?format=metadata&metadataHeaders=Message-ID`);
+      const real = (m.payload?.headers ?? []).find((x: any) => String(x.name).toLowerCase() === "message-id")?.value;
+      if (real) messageId = real;
+    } catch {
+      // Keep our own Message-ID.
+    }
+  }
+  return { id: json.id, threadId: json.threadId, messageId };
 }

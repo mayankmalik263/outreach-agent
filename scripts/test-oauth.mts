@@ -7,7 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createSession, SESSION_COOKIE } from "../src/lib/session";
 
 config({ path: ".env.local", quiet: true });
-const BASE = process.argv[2] ?? "http://localhost:3000";
+const BASE = process.argv[2] ?? "http://localhost:3001";
 const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
 
 function check(ok: boolean, label: string, detail?: unknown) {
@@ -80,7 +80,10 @@ check(init.status === 200 && init.json?.result?.serverInfo?.name === "outreach-a
 
 const list = await mcp(tok.json.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" });
 const names = (list.json?.result?.tools ?? []).map((t: { name: string }) => t.name);
-check(names.length === 6, `MCP tools/list (${names.join(", ")})`, list);
+// The key tools must be there, and no tool may approve or send (only the dashboard does that).
+const needed = ["get_writing_brief", "find_leads", "scan_business", "save_problems", "save_draft", "save_followup", "check_replies"];
+const unsafe = names.filter((n: string) => /approve|send/.test(n));
+check(needed.every((n) => names.includes(n)) && unsafe.length === 0, `MCP tools/list: ${names.length} tools, none can approve or send`, { names, unsafe });
 
 const call = await mcp(tok.json.access_token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_leads", arguments: { limit: 3 } } });
 const text = call.json?.result?.content?.[0]?.text ?? "";

@@ -11,7 +11,8 @@ if (!name) {
 
 const client = new Client({ name: "call-tool", version: "0.0.1" });
 await client.connect(new StdioClientTransport({ command: "npx", args: ["tsx", "mcp/server.mts"] }));
-const result = await client.callTool({ name, arguments: JSON.parse(json) });
+// Scans and searches can take minutes; the SDK default is 60 s.
+const result = await client.callTool({ name, arguments: JSON.parse(json) }, undefined, { timeout: 600_000 });
 for (const part of result.content as { text?: string }[]) console.log(part.text ?? part);
 if (result.isError) process.exitCode = 1;
 await client.close();

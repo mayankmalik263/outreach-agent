@@ -8,6 +8,6 @@ export function env(name: string): string {
 }
 
 export function dailyCap(): number {
-  const cap = Number(process.env.DAILY_CAP ?? 20);
-  return Number.isFinite(cap) && cap > 0 ? Math.min(cap, 50) : 20;
+  const cap = Number(process.env.DAILY_CAP ?? 10);
+  return Number.isFinite(cap) && cap > 0 ? Math.min(cap, 50) : 10;
 }

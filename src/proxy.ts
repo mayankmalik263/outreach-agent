@@ -11,6 +11,8 @@ const PUBLIC = [
   "/api/oauth/token",
   "/api/mcp",
   "/api/queue/tick",
+  // Free sample pages are public, so leads can open them from the email.
+  "/s/",
 ];
 
 export function proxy(request: NextRequest) {

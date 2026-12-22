@@ -12,7 +12,7 @@ loadEnv();
 
 const server = new McpServer({ name: "outreach-agent", version: "0.2.0" });
 registerTools(server, {
-  dashboardUrl: process.env.APP_URL ?? "http://localhost:3000",
+  dashboardUrl: process.env.APP_URL ?? "http://localhost:3001",
   // Re-read .env.local on each call, so keys added after Claude started the server still work.
   beforeCall: loadEnv,
 });

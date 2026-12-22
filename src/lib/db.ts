@@ -14,6 +14,9 @@ export type LeadStatus =
   | "do_not_contact"
   | "failed";
 
+// Claude's tools must not move a lead out of these statuses. Only the owner and the send queue can.
+export const LOCKED: readonly LeadStatus[] = ["approved", "sending", "sent", "replied", "do_not_contact"];
+
 export type Lead = {
   id: string;
   campaign_id: string;
@@ -38,8 +41,70 @@ export type Lead = {
   approved_at: string | null;
   error: string | null;
   source: string | null;
+  problem_id: string | null;
+  scanned_at: string | null;
+  note: string | null;
+  message_id_header: string | null;
+  replied_at: string | null;
+  reply_checked_at: string | null;
   created_at: string;
   updated_at: string;
+};
+
+export type SourceKind = "page" | "job" | "review" | "stack" | "post";
+
+export type LeadSource = {
+  id: string;
+  lead_id: string;
+  ref: string;
+  kind: SourceKind;
+  url: string | null;
+  title: string | null;
+  excerpt: string;
+  fetched_at: string;
+};
+
+export type Evidence = { source_id: string; quote: string };
+
+export type Problem = {
+  id: string;
+  lead_id: string;
+  task: string;
+  trigger: string | null;
+  evidence: Evidence[];
+  confidence: "high" | "medium" | "low";
+  est_volume: string | null;
+  est_time_cost: string | null;
+  fix: string;
+  sample: string | null;
+  category: string | null;
+  chosen: boolean;
+  rejected: boolean;
+  created_at: string;
+};
+
+export type Followup = {
+  id: string;
+  lead_id: string;
+  body: string;
+  status: "drafted" | "approved" | "sending" | "sent" | "failed" | "cancelled";
+  approved_at: string | null;
+  sent_at: string | null;
+  gmail_message_id: string | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type Sample = {
+  id: string;
+  lead_id: string;
+  slug: string;
+  title: string;
+  content: string;
+  views: number;
+  last_viewed_at: string | null;
+  created_at: string;
 };
 
 let client: SupabaseClient | null = null;
@@ -66,6 +131,12 @@ export async function updateLead(id: string, patch: Partial<Lead>): Promise<void
     .update({ ...patch, updated_at: new Date().toISOString() })
     .eq("id", id);
   if (error) throw new Error(`Could not update lead ${id}: ${error.message}`);
+}
+
+export async function campaignName(id: string): Promise<string> {
+  const { data, error } = await db().from("campaigns").select("name").eq("id", id).single();
+  if (error || !data) throw new Error(`Unknown campaign id ${id}.`);
+  return data.name as string;
 }
 
 export async function getLead(id: string): Promise<Lead> {

@@ -16,7 +16,7 @@ Prefer companies with 5–50 people. Very small teams often cannot pay an intern
 
 ## Email structure
 
-1. **Subject:** lowercase, 3–6 words, names the company. Example: `summer 2027 intern for plantmetrics`
+1. **Subject:** lowercase, 3–6 words, names the company. Example: `summer 2027 intern for brightpath`
 2. **Line 1:** One true, specific fact about their product, from their website.
 3. **Line 2:** Why that fact connects to Mayank's work.
 4. **Proof:** 2 proof points from `profile.md`, as 2 short bullets.

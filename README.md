@@ -12,7 +12,7 @@ You approve each email with one click, and the app sends it from your own Gmail.
 [![Supabase](https://img.shields.io/badge/Supabase-Postgres-3FCF8E?logo=supabase&logoColor=white)](https://supabase.com)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-8A2BE2)](https://modelcontextprotocol.io)
 [![OAuth 2.1](https://img.shields.io/badge/OAuth-2.1%20%2B%20PKCE-orange)](https://oauth.net/2.1/)
-[![Gmail API](https://img.shields.io/badge/Gmail%20API-send%20only-EA4335?logo=gmail&logoColor=white)](https://developers.google.com/gmail/api)
+[![Gmail API](https://img.shields.io/badge/Gmail%20API-send%20%2B%20metadata-EA4335?logo=gmail&logoColor=white)](https://developers.google.com/gmail/api)
 [![Firecrawl](https://img.shields.io/badge/Firecrawl-Alexandria-FF6B00)](https://firecrawl.dev)
 
 [How it works](#-how-it-works) ·
@@ -37,7 +37,7 @@ I wanted a third option:
 - **A human stays in control.** Nothing is sent until I approve it. The app has a daily limit and spaces out the emails, so my Gmail account stays healthy.
 - **One app, used from anywhere.** The same tools work from Claude Code on my laptop, from claude.ai, and from the Claude mobile app, through a secure MCP connector.
 
-I use it for internship outreach to startup founders. It is built so that a new campaign (for example, selling a CRM to small businesses) is just a new Markdown file.
+I use it for internship outreach to startup founders. It is built so that a new campaign (for example, selling a CRM to small businesses) needs only a new Markdown file, its name in the campaign list in `src/lib/mcp-tools.ts`, and one row in the `campaigns` table.
 
 ---
 
@@ -54,16 +54,18 @@ Claude (Code, Desktop, web, or mobile)
 │  1. find_leads        Plain-language people search (Village → Apollo)      │
 │  2. find_emails       Verified work-email waterfall (QuickEnrich → Enrow → │
 │                       Apollo), only on the company's own domain            │
-│  3. research_company  Reads the company website, saves a short summary     │
-│  4. get_writing_brief Your facts, your core pitch, the rules, the campaign │
-│  5. save_draft        Saves the personal email for your review             │
+│  3. scan_business     Public evidence: site pages, tool fingerprints, job  │
+│                       posts, Maps reviews  → an evidence pack (S1, S2, …)  │
+│  4. save_problems     1–3 problem cards; the server checks every quote     │
+│  5. get_writing_brief Your facts, core pitch, rules, campaign, playbooks   │
+│  6. save_draft        Saves the email; style checks block weak drafts      │
 └───────────────────────────────────────────────────────────────────────────┘
             │
             ▼
 Dashboard  ─►  you read, edit, and click  "Approve & send"
             │
             ▼
-Send queue ─►  1 email every 45–90 s, max 20 per day  ─►  Gmail API (your account)
+Send queue ─►  1 email every 45–90 s, max 10 per day  ─►  Gmail API (your account)
 ```
 
 Claude **cannot** approve or send. The MCP tools stop at `save_draft`. Only the signed-in owner can approve an email in the dashboard.
@@ -74,12 +76,19 @@ Claude **cannot** approve or send. The MCP tools stop at `save_draft`. Only the 
 
 | | Feature | Details |
 |---|---|---|
-| 🔎 | **Plain-language lead search** | "Founders of small AI startups in Bengaluru" goes straight to Village people search. Apollo people search is the automatic fallback. |
+| 🔎 | **Plain-language lead search** | "Founders of small AI startups in Bengaluru" goes straight to Village people search. Apollo people search is the automatic fallback (Firecrawl can ask you to accept the Apollo terms first). |
+| 🌐 | **Web lead search** | When people search finds no one, Claude searches the web, reads About and Team pages, and saves the founders it finds. Local only (Agent Reach and Scrapling). |
 | 📧 | **Verified email waterfall** | Cheapest provider first: QuickEnrich, then Enrow, then Apollo match. Free-mail addresses and addresses on another company's domain are rejected. |
-| 🧠 | **Real personalization** | Each company website is summarized, and each email must use one true fact from it. |
+| 🧠 | **Problem-first personalization** | `scan_business` collects public evidence about one business. Claude names one repeated manual task in a problem card, and the server rejects any quote that is not word for word in the saved source. Each email is about that one task. |
+| 🧾 | **Draft checks** | `save_draft` blocks sales drafts with no problem card, no opt-out line, or more than 1 link, and warns about length, banned phrases, and unused evidence. |
+| 🔁 | **Follow-ups in the same thread** | One short follow-up after 4 working days, sent as a reply in the same Gmail thread (`In-Reply-To` and `References`). It counts toward the daily cap. |
+| 📬 | **Reply check** | Reads only the senders of each sent thread (`gmail.metadata`). A reply marks the lead "replied" and cancels its follow-up. A bounce marks it "failed". |
+| 🎁 | **Free sample pages** | `save_sample` publishes a small result made from public data at `/s/<slug>`. The dashboard shows the view count (your own visits do not count). |
+| 💬 | **In-app chat** | `/chat` runs Claude Code on your computer with only the outreach tools. Results show as cards (leads, problem cards, draft previews). Chats are saved and continue. |
+| 📊 | **Stats** | Reply rate by campaign, by problem category, and by confidence. |
 | 🗂️ | **Campaigns as Markdown** | `config/profile.md` (your facts and core pitch), `config/rules.md`, and `config/campaigns/*.md`. Claude reads them before it writes. |
 | ✅ | **One-click approve & send** | The email goes out within about a minute. "Cancel send" stops it before it goes. |
-| 🛡️ | **Account-safe sending** | Daily cap (default 20), 45–90 s spacing, atomic claim (no double sends), duplicate checks, "Do not contact" list. |
+| 🛡️ | **Account-safe sending** | Daily cap (default 10), 45–90 s spacing, atomic claim (no double sends), duplicate checks, "Do not contact" list. |
 | 🔌 | **Two MCP transports** | Local stdio server for Claude Code / Desktop, and a remote Streamable HTTP endpoint (`/api/mcp`) for the Claude connector. |
 | 🔐 | **Own OAuth 2.1 server** | Dynamic client registration, PKCE (S256), single-use codes, hashed tokens, refresh-token rotation, and an owner consent page. |
 | 👤 | **Owner-only app** | Google sign-in limited to one email address, signed session cookie, and route protection in `proxy.ts`. |
@@ -103,7 +112,7 @@ flowchart LR
         OA["OAuth 2.1 server<br/>/api/oauth/*"]
         D[Dashboard<br/>+ /api/leads]
         Q["/api/queue/tick"]
-        T[mcp-tools.ts<br/>6 tools]
+        T[mcp-tools.ts<br/>18 tools]
     end
 
     subgraph Data
@@ -112,7 +121,7 @@ flowchart LR
     end
 
     FC[Firecrawl Alexandria<br/>Village · Apollo<br/>QuickEnrich · Enrow]
-    GM[Gmail API<br/>gmail.send]
+    GM[Gmail API<br/>gmail.send · gmail.metadata]
 
     CC --> T
     CW -- Bearer token --> MCP --> T
@@ -177,11 +186,13 @@ stateDiagram-v2
 | Layer | Choice | Why |
 |---|---|---|
 | App | **Next.js 16** (App Router, Turbopack, Cache Components), **React 19**, **TypeScript** | One codebase for the dashboard, API, OAuth server, and MCP endpoint |
-| Styling | **Tailwind CSS 4** | Fast, clean UI with light and dark mode |
+| Styling | **Tailwind CSS 4** | Fast, clean UI (light mode only) |
 | Database | **Supabase Postgres** | Row Level Security on, service-role key on the server only, `pg_cron` + `pg_net` for the queue timer |
 | AI agent | **Claude** through the **Model Context Protocol** (`@modelcontextprotocol/sdk`) | No model API key in the app: Claude is the agent |
-| Lead data | **Firecrawl Alexandria** (`/v2/scrape` with `alexandria`) | One key for Village, Apollo, QuickEnrich, Enrow, and website summaries |
-| Email | **Gmail API** with Google OAuth | Mail goes from your real account; the only Gmail scope is `gmail.send` |
+| In-app chat | **Claude Agent SDK** (`@anthropic-ai/claude-agent-sdk`) | Runs Claude Code locally with your Claude login and an in-process MCP server |
+| Lead data | **Firecrawl Alexandria** (`/v2/scrape` with `alexandria`, `/v2/map`) | One key for Village, Apollo, QuickEnrich, Enrow, TheirStack job posts, Maps reviews, and site pages |
+| Local scraper | **Scrapling** CLI (optional, local only) | Reads most site pages for free, and gets past sites that block Firecrawl. Off on Vercel |
+| Email | **Gmail API** with Google OAuth | Mail goes from your real account; scopes are `gmail.send` and `gmail.metadata` (headers only, for the reply check) |
 | Validation | **Zod** | Tool inputs and API bodies |
 | Hosting | **Vercel** + **Supabase** | Both free plans are enough |
 
@@ -191,12 +202,24 @@ stateDiagram-v2
 
 | Tool | What it does | Cost (Firecrawl credits) |
 |---|---|---|
-| `get_writing_brief` | Returns your profile, the required core pitch, the sending rules, and the campaign's email structure. Claude reads it first. | free |
+| `get_writing_brief` | Your profile, the required core pitch, the rules, the campaign, and (for sales) the niche playbooks and example emails. Claude reads it first. | free |
 | `find_leads` | Searches people from a plain-language prompt and saves new leads. Skips duplicates and "do not contact". | ~5 per person |
+| `search_web` | Searches the web for pages that name a founder or director. Local only (Agent Reach). | free |
+| `read_page` | Reads one public web page as text. Local only (Scrapling, then Agent Reach). | free |
+| `add_leads` | Saves people that Claude found on the web: full name and the company's own domain, one person per company. | free |
 | `find_emails` | Finds a verified work email for each lead (waterfall, stops at the first hit). | ~10–30 per email found; misses are free |
-| `research_company` | Summarizes the company website. If the site is down, the lead is skipped. | ~1 |
-| `save_draft` | Saves the subject and body for your review. Warns when the email is too long. | free |
-| `list_leads` | Lists leads by campaign and status, with today's count, the cap, and the queue size. | free |
+| `research_company` | Internship campaign: a short summary of the company website. | ~1 |
+| `scan_business` | Sales campaigns: reads up to 7 site pages, tool fingerprints in the home page HTML, recent job posts, and optional Maps reviews. Returns an evidence pack. | ~2–10, +20 per job post found, +20 for reviews |
+| `get_evidence` | Returns the saved evidence pack again. | free |
+| `save_problems` | Saves 1–3 problem cards. Every quote must be in the saved source, word for word. | free |
+| `skip_lead` | Skips a lead with a reason (no clear problem, not a fit). | free |
+| `save_draft` | Saves the subject and body for your review, after the style checks. | free |
+| `list_leads` | Lists leads with the chosen problem, your notes ("wrong problem"), today's count, the cap, and the queue. | free |
+| `list_due_followups` | Sent leads with no reply after N working days. | free |
+| `save_followup` | Saves one follow-up draft for the same thread. | free |
+| `save_sample` | Publishes a free sample page and returns its link. | free |
+| `check_replies` | Runs the reply check now. | free |
+| `get_stats` | Reply rates by campaign, category, and confidence. | free |
 
 There is deliberately **no** approve or send tool.
 
@@ -209,21 +232,30 @@ outreach-agent/
 ├── config/                     # What Claude reads before it writes
 │   ├── profile.md              #   your facts, proof points, required core pitch
 │   ├── rules.md                #   sending and content rules
-│   └── campaigns/              #   one Markdown file per campaign
+│   ├── campaigns/              #   one Markdown file per campaign
+│   ├── playbooks/              #   common repeated tasks per niche (ideas, never evidence)
+│   └── examples/               #   good and bad problem-first emails
 ├── mcp/server.mts              # Local stdio MCP server (Claude Code / Desktop)
 ├── scripts/
 │   ├── check-mcp.mts           # Starts the MCP server and lists its tools
 │   ├── call-tool.mts           # Calls one tool on a fresh server
-│   └── test-oauth.mts          # End-to-end connector test (13 checks)
+│   ├── test-oauth.mts          # End-to-end connector test (13 checks)
+│   ├── test-chat.mts           # Chat API test (5 checks, 2 real Claude turns)
+│   ├── check-db.mts            # Checks that migration 003 is in place
+│   └── probe-sources.mts       # Phase 0 probe: map, scrape, jobs, Maps, credits
 ├── supabase/
 │   ├── schema.sql              # Tables: campaigns, leads, gmail_accounts
 │   ├── migrations/002_deploy.sql  # Queue (claim_next_lead) + OAuth tables
+│   ├── migrations/003_problems.sql # Evidence, problem cards, follow-ups, samples
+│   ├── migrations/004_chat.sql     # Chat threads and messages
 │   └── cron.sql                # pg_cron job that calls the queue every minute
 └── src/
     ├── proxy.ts                # Owner-only route protection
     ├── app/
     │   ├── dashboard.tsx       # Review, edit, approve
     │   ├── login/              # Sign in with Google
+    │   ├── s/[slug]/           # Public free sample page (view count)
+    │   ├── chat/               # In-app chat: page, tool cards
     │   ├── oauth/authorize/    # Consent page for the Claude connector
     │   └── api/
     │       ├── mcp/            # Remote MCP endpoint (Bearer token)
@@ -232,14 +264,24 @@ outreach-agent/
     │       ├── auth/           # owner sign-in, callback, sign-out
     │       ├── google/         # connect Gmail
     │       ├── queue/tick/     # sends at most one approved email
-    │       ├── leads/[id]/     # edit, approve, skip, do not contact
+    │       ├── leads/[id]/     # detail, edit, approve, skip, wrong problem
+    │       ├── followups/[id]/ # edit, approve, cancel a follow-up
+    │       ├── replies/        # run the reply check
+    │       ├── chat/           # chat turn (NDJSON stream), list, open, delete
     │       └── state/          # dashboard data
     └── lib/
-        ├── mcp-tools.ts        # The 6 tools (shared by both MCP transports)
+        ├── mcp-tools.ts        # The 18 tools (shared by both MCP transports)
         ├── leads.ts            # Search, email waterfall, research
+        ├── webleads.ts         # Web lead search (local only)
+        ├── scan.ts             # Evidence: pages, fingerprints, jobs, reviews
+        ├── scrapling.ts        # Local Scrapling CLI fallback
+        ├── problems.ts         # Problem cards + quote check
+        ├── style.ts            # Draft checks
+        ├── chat.ts             # Chat turns with the Claude Agent SDK, saved threads
+        ├── followups.ts · samples.ts · stats.ts
         ├── firecrawl.ts        # Firecrawl REST client
-        ├── gmail.ts            # Google OAuth + Gmail send
-        ├── sender.ts           # Queue, daily cap, time zone
+        ├── gmail.ts            # Google OAuth, Gmail send, thread headers
+        ├── sender.ts           # Queue, daily cap, follow-ups, reply check
         ├── oauth.ts            # OAuth 2.1 server logic
         ├── session.ts          # Signed owner session cookie
         ├── brief.ts · db.ts · env.ts
@@ -251,7 +293,7 @@ outreach-agent/
 
 ### Prerequisites
 
-- Node.js 20+ and npm
+- Node.js 20.11+ and npm
 - A **Supabase** project (free plan)
 - A **Firecrawl** API key
 - A **Google Cloud** project (free)
@@ -277,7 +319,9 @@ Copy-Item .env.example .env.local
 | `OWNER_EMAIL` | The one Google account that may sign in |
 | `SESSION_SECRET`, `CRON_SECRET` | Random values (see below) |
 | `APP_TZ` | Time zone for the daily cap, for example `Asia/Kolkata` |
-| `SENDER_NAME`, `DAILY_CAP` | Your display name, and the daily limit (default 20, max 50) |
+| `SENDER_NAME`, `DAILY_CAP` | Your display name, and the daily limit (default 10, max 50) |
+| `CHAT_MODEL`, `CHAT_DISABLED`, `CHAT_SESSION_DIR` | Optional: the chat model, `1` to turn the chat off, and the folder for chat sessions |
+| `SCRAPLING_DISABLED`, `SCRAPLING_BIN`, `AGENT_REACH_DISABLED`, `AGENT_REACH_BIN` | Optional, local only: turn a tool off, or point at its command |
 
 Make each secret with:
 
@@ -291,12 +335,16 @@ In the Supabase **SQL Editor**, run these files in this order:
 
 1. `supabase/schema.sql`
 2. `supabase/migrations/002_deploy.sql`
+3. `supabase/migrations/003_problems.sql`
+4. `supabase/migrations/004_chat.sql` (the in-app chat)
+
+Then check files 1 to 3 with `npx tsx scripts/check-db.mts`. Open `/chat` to check file 4.
 
 ### 4. Google Cloud
 
 1. **APIs & Services → Library:** enable the **Gmail API**.
 2. **Google Auth Platform → Audience:** user type **External**. Add your Gmail as a **Test user**.
-3. **Data Access:** add the scope `https://www.googleapis.com/auth/gmail.send`.
+3. **Data Access:** add the scopes `https://www.googleapis.com/auth/gmail.send` and `https://www.googleapis.com/auth/gmail.metadata`.
 4. **Clients → your Web client → Authorized redirect URIs:** add
    - `http://localhost:3001/api/auth/callback`
    - `http://localhost:3001/api/google/callback`
@@ -309,7 +357,18 @@ In the Supabase **SQL Editor**, run these files in this order:
 npm run dev
 ```
 
-Open http://localhost:3001, sign in with Google, and click **Connect Gmail**. While the dashboard is open, it also moves the send queue.
+Open http://localhost:3001, sign in with Google, and click **Connect Gmail**. While the dashboard is open, it also moves the send queue. If you connected Gmail before the reply check existed, click **Reconnect Gmail for the reply check** once.
+
+**Optional, local only: Scrapling.** It reads most site pages for free and gets past sites that block Firecrawl.
+
+```powershell
+pip install "scrapling[fetchers,rag]"
+scrapling install
+```
+
+Set `SCRAPLING_DISABLED=1` to turn it off, or `SCRAPLING_BIN` to point at the CLI. On Vercel it is always off.
+
+**Optional, local only: Agent Reach.** The web lead search (`search_web`) needs the `agent-reach` command on your PATH. Without it, the other tools still work.
 
 ---
 
@@ -340,6 +399,19 @@ The connector then works in claude.ai, Claude Desktop, and the Claude mobile app
 
 Start Claude Code in the project folder. It reads `.mcp.json` and runs the local stdio server (`npx tsx mcp/server.mts`).
 
+### In the app: the chat page
+
+Open **http://localhost:3001/chat** (or click **Chat** in the top bar). Write what you want: "find 10 recruiting agencies in Manchester", "scan them", "draft emails". Claude answers in the page, and each tool result shows as a card: lead tables, problem cards, and draft previews. Chats are saved, and each chat continues the same Claude Code session.
+
+How it works:
+- `/api/chat` runs one Claude Code turn with the **Claude Agent SDK**, on this computer, with your own Claude login. The app has no API key.
+- Claude gets **only** the 18 outreach tools (an in-process MCP server). Built-in tools are off: no files, no shell, no web. Two outreach tools, `search_web` and `read_page`, read public web pages. User settings and plugins are not loaded.
+- The answer streams to the browser as NDJSON. **Stop** ends the run.
+- Threads and messages are in `chat_threads` and `chat_messages` (migration 004).
+- On Vercel the chat is off (there is no Claude Code login there). Use the connector or run the app locally.
+
+Before the first use, run `supabase/migrations/004_chat.sql`, and sign in to Claude Code once (`claude` in a terminal). Test: `npx tsx scripts/test-chat.mts`.
+
 ### Example prompts
 
 > Use Outreach Agent: find 10 founders of small AI startups in Bengaluru, find their emails, research each company, and draft internship emails.
@@ -359,8 +431,11 @@ Start Claude Code in the project folder. It reads `.mcp.json` and runs the local
 | Token theft from the database | Tokens and codes are stored as SHA-256 hashes; access tokens last 1 hour; refresh tokens rotate |
 | Open redirect | Redirect URIs must be registered and must be `https` (or `localhost`); login only returns to same-site paths |
 | Cross-site form post on consent | `SameSite=Lax` session cookie |
-| Gmail account damage | `gmail.send` scope only; daily cap; 45–90 s spacing; atomic `claim_next_lead` stops double sends |
+| Gmail account damage | `gmail.send` and `gmail.metadata` only (no email text is read); daily cap; 45–90 s spacing; atomic `claim_next_lead` stops double sends |
 | Database exposure | RLS is on with no policies; only the server uses the service-role key |
+| Prompt injection from scraped pages | The evidence pack is marked as data; Scrapling uses `--ai-targeted` (drops hidden text); a problem card needs quotes that really exist in the source |
+| The chat does something you did not want | The chat session has only the outreach tools (no files or shell; web access is only `search_web` and `read_page`, which refuse local addresses), no approve or send tool, and loads no user settings or plugins. API keys and app secrets are removed from the Claude Code process environment |
+| Invented evidence | `save_problems` rejects any quote that is not word for word in the saved source (at least 3 words, no "...") |
 | Cron abuse | `/api/queue/tick` needs `CRON_SECRET` (timing-safe compare) or the owner session |
 
 ---
@@ -375,27 +450,31 @@ npm run lint
 npm run build
 ```
 
-`test-oauth.mts` checks 13 things: client registration, a rejected non-https redirect, consent that needs the owner, the code, a wrong PKCE verifier, the token exchange, single-use codes, MCP `initialize`, `tools/list`, a tool call, a fake token, refresh, and refresh-token rotation.
+`test-oauth.mts` checks 13 things: client registration, a rejected non-https redirect, consent that needs the owner, the code, a wrong PKCE verifier, the token exchange, single-use codes, MCP `initialize`, `tools/list` (the key tools exist and no tool can approve or send), a tool call, a fake token, refresh, and refresh-token rotation.
 
 **Tested end to end:** a real run found 3 founders, verified 3 work emails, summarized 3 websites, saved 3 drafts, and sent all 3 after approval (88–98 seconds apart, with no bounces).
+
+**Problem-first run:** 6 recruiting-agency founders found, 4 emails verified, 4 businesses scanned (1 site was down and was skipped), 3 problem cards with checked quotes, 3 drafts that pass the style checks, and 1 free sample page.
 
 ---
 
 ## 💸 Costs
 
 - **Vercel and Supabase:** free plans are enough for one user.
-- **Firecrawl:** about 5 credits per person found and 10–30 per verified email. Misses are free.
+- **Firecrawl:** about 5 credits per person found and 10–30 per verified email. Misses are free. A business scan costs about 2–10 credits (Scrapling reads most pages for free), plus 20 per job post found and 20 for Maps reviews.
 - **Claude:** your existing Claude plan. The app has no model API costs.
 
 ---
 
 ## 🗺️ Roadmap
 
-- [ ] Automatic follow-up after 5 working days, in the same thread
-- [ ] Reply detection (marks leads as replied automatically)
-- [ ] In-app chat and a daily "autopilot" (find and draft every morning)
+- [x] Follow-up after 4 working days, in the same thread
+- [x] Reply detection (marks leads as replied automatically)
+- [x] Problem-first emails with checked evidence
+- [x] In-app chat
+- [ ] A daily "autopilot" (find and draft every morning)
 - [ ] Campaign editor in the dashboard
-- [ ] Analytics: reply rate per campaign and per hook
+- [x] Analytics: reply rate per campaign, problem category, and confidence
 - [ ] Multi-user mode with Supabase Auth
 
 ---

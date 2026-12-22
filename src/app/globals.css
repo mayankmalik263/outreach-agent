@@ -1,26 +1,113 @@
 @import "tailwindcss";
 
+/* Dune Desk design (direction D, chosen 4 Dec 2026, original colours).
+   A warm sky over a sand dune, white cards that float, a big thin number,
+   yellow for the week, mint for "checked" and high confidence, lilac for Claude. */
 :root {
-  --background: #f7f7f5;
-  --foreground: #1c1c1a;
+  --paper: #f3ece6;
+  --card: #ffffff;
+  --inset: #f7f3f0;
+  --tint: #f1ece8;
+  --ink: #141414;
+  --muted: #6b6460;
+  --faint: #857a73;
+  --line: #e3d9d1;
+  --line-soft: #efe9e5;
+  --sun: #f6d46b;
+  --mint: #b5f0a8;
+  --lilac: #b9aef5;
+  --peach: #f7d9c9;
+  --mark: #ddf7d6;
+  --mark-row: #fff6db;
+  --ok: #2e7d4f;
+  --warn: #9a3412;
+  --info: #5b4bc4;
+  /* Old names, kept so older classes still work. */
+  --rail: #141414;
+  --rail-ink: #ffffff;
+  --rail-active: #2a2a2a;
+  color-scheme: light;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-paper: var(--paper);
+  --color-card: var(--card);
+  --color-inset: var(--inset);
+  --color-tint: var(--tint);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-line: var(--line);
+  --color-line-soft: var(--line-soft);
+  --color-sun: var(--sun);
+  --color-mint: var(--mint);
+  --color-lilac: var(--lilac);
+  --color-peach: var(--peach);
+  --color-mark: var(--mark);
+  --color-mark-row: var(--mark-row);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-info: var(--info);
+  --color-rail: var(--rail);
+  --color-rail-ink: var(--rail-ink);
+  --color-rail-active: var(--rail-active);
+  --color-background: var(--paper);
+  --color-foreground: var(--ink);
+  --shadow-dune: 0 24px 50px rgba(90, 60, 45, 0.1);
+  --shadow-float: 0 10px 30px rgba(90, 60, 45, 0.08);
+  /* One family for everything; numbers use tabular figures. */
+  --font-sans: var(--font-inter-tight), system-ui, sans-serif;
+  --font-mono: var(--font-inter-tight), system-ui, sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #121211;
-    --foreground: #ececea;
-  }
-}
-
+/* The sky and the dune stay in place while the page scrolls. */
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  background-color: var(--paper);
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 600' preserveAspectRatio='none'%3E%3Cpath d='M0 420C260 300 520 250 760 300s440 170 680 100v200H0z' fill='%23E9DBD1'/%3E%3Cpath d='M0 520c300-100 640-160 900-90 220 60 400 130 540 90v80H0z' fill='%23E2CFC4'/%3E%3C/svg%3E"),
+    radial-gradient(120% 70% at 50% 0%, #f8f4f0 0%, #f1e8e2 55%, #ebe0d8 100%);
+  background-repeat: no-repeat;
+  background-position: bottom center, center;
+  background-size: 100% 420px, cover;
+  background-attachment: fixed;
+  color: var(--ink);
+  font-family: var(--font-inter-tight), system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  caret-color: var(--info);
+}
+
+/* Diagonal stripes, used on progress bars. */
+.hatch {
+  background-image: repeating-linear-gradient(135deg, var(--ink) 0 1.5px, transparent 1.5px 7px);
+}
+
+/* Browser surfaces carry the design too. */
+::selection {
+  background: var(--lilac);
+  color: var(--ink);
+}
+:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 2px;
+}
+a {
+  text-underline-offset: 3px;
+}
+* {
+  scrollbar-color: var(--line) transparent;
+}
+mark {
+  background: var(--mark);
+  color: inherit;
+  border-radius: 4px;
+  padding: 0 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

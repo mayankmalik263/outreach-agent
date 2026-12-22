@@ -4,6 +4,9 @@ const nextConfig: NextConfig = {
   /* config options here */
   cacheComponents: true,
   partialPrefetching: true,
+  // The chat starts the Claude Code program that ships inside this package. Load it from
+  // node_modules at run time, so its file paths stay correct in a production build.
+  serverExternalPackages: ["@anthropic-ai/claude-agent-sdk"],
   // OAuth discovery for the Claude connector. Clients may add the resource path as a suffix.
   async rewrites() {
     return [
