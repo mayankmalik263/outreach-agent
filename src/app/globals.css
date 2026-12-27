@@ -10,7 +10,6 @@
   --tint: #f1ece8;
   --ink: #141414;
   --muted: #6b6460;
-  --faint: #857a73;
   --line: #e3d9d1;
   --line-soft: #efe9e5;
   --sun: #f6d46b;
@@ -22,10 +21,6 @@
   --ok: #2e7d4f;
   --warn: #9a3412;
   --info: #5b4bc4;
-  /* Old names, kept so older classes still work. */
-  --rail: #141414;
-  --rail-ink: #ffffff;
-  --rail-active: #2a2a2a;
   color-scheme: light;
 }
 
@@ -36,7 +31,6 @@
   --color-tint: var(--tint);
   --color-ink: var(--ink);
   --color-muted: var(--muted);
-  --color-faint: var(--faint);
   --color-line: var(--line);
   --color-line-soft: var(--line-soft);
   --color-sun: var(--sun);
@@ -48,11 +42,6 @@
   --color-ok: var(--ok);
   --color-warn: var(--warn);
   --color-info: var(--info);
-  --color-rail: var(--rail);
-  --color-rail-ink: var(--rail-ink);
-  --color-rail-active: var(--rail-active);
-  --color-background: var(--paper);
-  --color-foreground: var(--ink);
   --shadow-dune: 0 24px 50px rgba(90, 60, 45, 0.1);
   --shadow-float: 0 10px 30px rgba(90, 60, 45, 0.08);
   /* One family for everything; numbers use tabular figures. */
@@ -74,11 +63,6 @@ body {
   font-family: var(--font-inter-tight), system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
   caret-color: var(--info);
-}
-
-/* Diagonal stripes, used on progress bars. */
-.hatch {
-  background-image: repeating-linear-gradient(135deg, var(--ink) 0 1.5px, transparent 1.5px 7px);
 }
 
 /* Browser surfaces carry the design too. */

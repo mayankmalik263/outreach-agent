@@ -34,7 +34,6 @@ export type DeskState = {
   gmailCanRead: boolean;
   sentToday: number;
   dailyCap: number;
-  ownerName: string | null;
   queue: { waiting: number; outsideWindow: number; windowOpensAt: string | null; paused: string | null };
 };
 

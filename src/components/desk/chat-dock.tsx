@@ -73,7 +73,7 @@ function Message({ m }: { m: View }) {
           <div key={i} className="chat-md"><Markdown source={b.text} /></div>
         ) : (
           <ol key={i} aria-label="Steps Claude took" className="tc">
-            {b.ids.map((id) => <ToolCard key={id} tool={m.tools[id]} step={++step} compact />)}
+            {b.ids.map((id) => <ToolCard key={id} tool={m.tools[id]} step={++step} />)}
           </ol>
         ),
       )}
@@ -125,6 +125,14 @@ export function ChatDock({ ref, act, log, selected, clearSelected, onChange, tal
     if (tab === "chat" && feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight;
   }, [messages, tab, tall]);
 
+  // A reload or a closed tab stops Claude in the middle of its work. Ask first.
+  useEffect(() => {
+    if (!busy) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [busy]);
+
   async function openThread(id: string) {
     if (busy) return;
     setThreadId(id || null);
@@ -164,6 +172,7 @@ export function ChatDock({ ref, act, log, selected, clearSelected, onChange, tal
     const message = text.trim();
     if (!message || busy) return;
     setInput("");
+    setOnly(null); // the next message is not about this lead
     setTab("chat");
     setBusy(true);
     const liveId = `live-${Date.now()}`;
@@ -238,7 +247,6 @@ export function ChatDock({ ref, act, log, selected, clearSelected, onChange, tal
   const submit = () => {
     if (busy || !input.trim()) return;
     void send(input, about);
-    setOnly(null);
   };
 
   const disabled = available !== null && !available.ok;

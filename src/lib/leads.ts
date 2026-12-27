@@ -124,7 +124,7 @@ export async function searchPeople(prompt: string, limit: number): Promise<Found
   }
   // The first search found nobody, and the second one needs a click from Mayank. That is not a fault of the search text.
   if (errors.some((e) => e.includes("THIRD_PARTY_DATA_TERMS_REQUIRED"))) {
-    throw new Error("The first people search found nobody. The backup search (Apollo) is off until Mayank accepts its terms at https://www.firecrawl.dev/app/alexandria/apollo. Do not call find_leads with the same request again. Use search_web, read_page and add_leads, and tell Mayank about the terms in one short line.");
+    throw new Error("The first people search gave no people. The backup search (Apollo) is off until Mayank accepts its terms at https://www.firecrawl.dev/app/alexandria/apollo. Do not call find_leads with the same request again. Use search_web, read_page and add_leads, and tell Mayank about the terms in one short line.");
   }
   if (errors.length) throw new Error(`Lead search failed: ${errors.join(" | ")}`);
   return [];
@@ -236,6 +236,7 @@ export async function findEmail(leadId: string): Promise<Lead> {
   const lead = await getLead(leadId);
   if (lead.email || LOCKED.includes(lead.status)) return lead;
   const hit = await emailWaterfall(lead);
+  if (hit) hit.email = hit.email.toLowerCase(); // The check for double emails compares the text.
   if (!hit) {
     await updateLead(leadId, { status: "no_email" });
     return getLead(leadId);

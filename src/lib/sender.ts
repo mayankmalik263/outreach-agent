@@ -22,18 +22,12 @@ export function startOfDay(now = new Date()): string {
 // First emails + follow-ups sent today. Both count toward the daily cap.
 export async function sentToday(): Promise<number> {
   const { data, error } = await db().rpc("sent_count_today", { p_tz: appTimeZone() });
-  if (!error && typeof data === "number") return data;
-  // Migration 003 not applied yet: count first emails only.
-  const { count } = await db()
-    .from("leads")
-    .select("id", { count: "exact", head: true })
-    .gte("sent_at", startOfDay());
-  return count ?? 0;
+  if (error) throw new Error(`Could not count the emails of today: ${error.message}`);
+  return data as number;
 }
 
 export type QueueStatus = {
   waiting: number;
-  nextSendAt: string | null;
   // Approved emails that wait for office hours, and when the first of them can go.
   outsideWindow: number;
   windowOpensAt: string | null;
@@ -41,10 +35,9 @@ export type QueueStatus = {
 };
 
 export async function queueStatus(): Promise<QueueStatus> {
-  const [leads, followups, { data }, paused] = await Promise.all([
+  const [leads, followups, paused] = await Promise.all([
     db().from("leads").select("*").eq("status", "approved"),
     db().from("followups").select("lead_id").eq("status", "approved"),
-    db().from("app_state").select("value").eq("key", "next_send_at").maybeSingle(),
     pauseReason(),
   ]);
   const ids = (followups.data ?? []).map((f) => f.lead_id as string);
@@ -54,10 +47,9 @@ export async function queueStatus(): Promise<QueueStatus> {
   // The first moment for each email: now, or the day that you chose in the calendar.
   const from = (l: Target) => new Date(Math.max(Date.now(), Date.parse(l.send_after ?? "") || 0));
   const closed = targets.filter((l) => from(l).getTime() > Date.now() || !windowOpen(recipientZone(l.location, l.domain)));
-  const opens = closed.map((l) => (nextOpen(recipientZone(l.location, l.domain), from(l)) ?? from(l)).getTime()).filter((t): t is number => t !== undefined);
+  const opens = closed.map((l) => (nextOpen(recipientZone(l.location, l.domain), from(l)) ?? from(l)).getTime());
   return {
     waiting: targets.length,
-    nextSendAt: (data?.value as string) ?? null,
     outsideWindow: closed.length,
     windowOpensAt: opens.length ? new Date(Math.min(...opens)).toISOString() : null,
     paused,
@@ -103,27 +95,10 @@ export async function setPaused(paused: boolean): Promise<void> {
 const now = () => new Date().toISOString();
 
 async function sendFirst(lead: Lead): Promise<{ sent: Lead | null; failed: Lead | null }> {
+  let res: Awaited<ReturnType<typeof sendEmail>>;
   try {
     if (!lead.email || !lead.subject || !lead.body) throw new Error("Missing email, subject, or body.");
-    const res = await sendEmail({ to: lead.email, subject: lead.subject, body: lead.body });
-    const patch = {
-      status: "sent",
-      sent_at: now(),
-      gmail_message_id: res.id,
-      gmail_thread_id: res.threadId,
-      message_id_header: res.messageId,
-      error: null,
-      updated_at: now(),
-    };
-    const first = await db().from("leads").update(patch).eq("id", lead.id).select("*").single();
-    let updated = first.data;
-    if (first.error && /message_id_header/.test(first.error.message)) {
-      // Migration 003 not applied yet.
-      const { message_id_header: _skip, ...old } = patch;
-      void _skip;
-      updated = (await db().from("leads").update(old).eq("id", lead.id).select("*").single()).data;
-    }
-    return { sent: updated as Lead, failed: null };
+    res = await sendEmail({ to: lead.email, subject: lead.subject, body: lead.body });
   } catch (e) {
     const { data: updated } = await db()
       .from("leads")
@@ -133,6 +108,15 @@ async function sendFirst(lead: Lead): Promise<{ sent: Lead | null; failed: Lead 
       .single();
     return { sent: null, failed: updated as Lead };
   }
+  const { data, error } = await db()
+    .from("leads")
+    .update({ status: "sent", sent_at: now(), gmail_message_id: res.id, gmail_thread_id: res.threadId, message_id_header: res.messageId, error: null, updated_at: now() })
+    .eq("id", lead.id)
+    .select("*")
+    .single();
+  // Gmail has the email. Never report a failure here, or it goes out twice. releaseStuck() asks Mayank to look.
+  if (error) console.error("[queue] sent, but not saved:", error.message);
+  return { sent: (data ?? lead) as Lead, failed: null };
 }
 
 async function sendFollowup(f: Followup): Promise<{ sent: Lead | null; failed: Lead | null }> {
@@ -156,6 +140,13 @@ async function sendFollowup(f: Followup): Promise<{ sent: Lead | null; failed: L
     await db().from("followups").update({ status: "failed", error: String(e), updated_at: now() }).eq("id", f.id);
     return { sent: null, failed: { ...lead, error: `Follow-up: ${String(e)}` } };
   }
+}
+
+// The app stopped in the middle of a send. Only Gmail knows if that email left, so Mayank must look.
+async function releaseStuck(): Promise<void> {
+  const patch = { status: "failed", error: "The app stopped while it sent this email. Look in the Sent folder of Gmail before you send it again.", updated_at: now() };
+  const old = new Date(Date.now() - 10 * 60_000).toISOString();
+  for (const { error } of await Promise.all((["leads", "followups"] as const).map((t) => db().from(t).update(patch).eq("status", "sending").lte("updated_at", old)))) if (error) throw new Error(`Queue error: ${error.message}`);
 }
 
 // Takes the send slot, if the spacing time has passed. The database updates the row only once,
@@ -208,11 +199,12 @@ async function nextLead(blocklist: Blocklist): Promise<Lead | null> {
   for (const lead of data as Lead[]) {
     if (lead.send_after && Date.parse(lead.send_after) > Date.now()) continue; // Moved to a later day in the calendar.
     const blocked = blockedBy(blocklist, lead.email, lead.domain);
+    if (!blocked && !windowOpen(recipientZone(lead.location, lead.domain))) continue; // First, because the checks below read the database.
     const errors = blocked ? [] : gateText({ sales: isSales(await campaignName(lead.campaign_id)), to: lead.email, subject: lead.subject, body: lead.body });
     const twin = blocked ? null : await sameAddress(lead, false);
     if (twin) await db().from("leads").update({ status: "skipped", error: twin, updated_at: now() }).eq("id", lead.id).eq("status", "approved");
     else if (blocked || errors.length) await rejectLead(lead, blocked, errors);
-    else if (windowOpen(recipientZone(lead.location, lead.domain))) return lead;
+    else return lead;
   }
   return null;
 }
@@ -230,11 +222,12 @@ async function nextFollowup(blocklist: Blocklist): Promise<Followup | null> {
     const lead = await getLead(f.lead_id);
     if (lead.status !== "sent" || lead.deal_stage) continue;
     const blocked = blockedBy(blocklist, lead.email, lead.domain);
+    if (!blocked && !windowOpen(recipientZone(lead.location, lead.domain))) continue;
     const errors = blocked
       ? []
       : gateText({ sales: isSales(await campaignName(lead.campaign_id)), to: lead.email, subject: lead.subject, body: f.body, followup: true });
     if (blocked || errors.length) await rejectFollowup(f, blocked, errors);
-    else if (windowOpen(recipientZone(lead.location, lead.domain))) return f;
+    else return f;
   }
   return null;
 }
@@ -244,6 +237,7 @@ async function nextFollowup(blocklist: Blocklist): Promise<Followup | null> {
 // Call it often (cron every minute, on approve, open dashboard).
 export async function processQueue(): Promise<{ sent: Lead | null; failed: Lead | null }> {
   const nothing = { sent: null, failed: null };
+  await releaseStuck();
   if ((await pauseReason()) || (await sentToday()) >= dailyCap()) return nothing;
   const blocklist = await loadBlocklist();
   const lead = await nextLead(blocklist);
@@ -361,13 +355,15 @@ export async function checkReplies(limit = 60): Promise<ReplyCheck> {
       const patch: Partial<Lead> = { reply_checked_at: now() };
       if (reply) {
         Object.assign(patch, { status: "replied", replied_at: new Date(reply.date || Date.now()).toISOString() });
-        out.replied.push(`${lead.full_name} (${lead.company ?? lead.domain})`);
       } else if (bounce) {
         Object.assign(patch, { status: "failed", error: "Bounced: the address did not accept the email." });
-        out.bounced.push(`${lead.full_name} (${lead.email})`);
       }
-      await db().from("leads").update({ ...patch, updated_at: now() }).eq("id", lead.id);
-      if (reply || bounce) {
+      if (reply || bounce) patch.updated_at = now(); // "Checked, no news" is not a change that the sheet must show.
+      // You can move a lead while this runs. Your choice stays.
+      const { data: hit } = await db().from("leads").update(patch).eq("id", lead.id).eq("status", "sent").select("id");
+      if ((reply || bounce) && hit?.length) {
+        if (reply) out.replied.push(`${lead.full_name} (${lead.company ?? lead.domain})`);
+        else out.bounced.push(`${lead.full_name} (${lead.email})`);
         await note("app", reply ? `${lead.company || lead.full_name} replied` : `The email to ${lead.company || lead.full_name} bounced`);
         await db()
           .from("followups")

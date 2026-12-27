@@ -15,7 +15,7 @@ async function version(): Promise<string> {
     const { data, count } = await db().from(table).select(column, { count: "exact" }).order(column, { ascending: false }).limit(1);
     return `${count ?? 0}:${(data?.[0] as unknown as Record<string, string> | undefined)?.[column] ?? ""}`;
   };
-  const parts = await Promise.all([newest("leads", "updated_at"), newest("followups", "updated_at"), newest("activity", "created_at"), newest("samples", "last_viewed_at")]);
+  const parts = await Promise.all([newest("leads", "updated_at"), newest("followups", "updated_at"), newest("activity", "created_at")]);
   return [...parts, Math.floor(Date.now() / 60_000)].join("|");
 }
 
@@ -35,10 +35,9 @@ export async function GET(request: Request) {
     const shown = ((leads ?? []) as Lead[]).filter((l) => !isRemoved(l));
     const problemIds = shown.map((l) => l.problem_id).filter(Boolean) as string[];
     // These tables come from migrations 003 and 005. Without them, the sheet still works.
-    const [problems, followups, samples, stats, activity, views, templates, steps, due] = await Promise.all([
+    const [problems, followups, stats, activity, views, templates, steps, due] = await Promise.all([
       problemIds.length ? db().from("lead_problems").select("id, task, confidence, category, evidence").in("id", problemIds) : Promise.resolve({ data: [] }),
       db().from("followups").select("*").neq("status", "cancelled").order("created_at", { ascending: false }).limit(500),
-      db().from("samples").select("lead_id, slug, title, views, last_viewed_at"),
       replyStats().catch(() => null),
       listActivity(),
       db().from("saved_views").select("*").order("created_at"),
@@ -55,7 +54,6 @@ export async function GET(request: Request) {
       campaigns,
       problems: problems.data ?? [],
       followups: open,
-      samples: samples.data ?? [],
       stats,
       activity: activity ?? [],
       views: views.data ?? [],
@@ -69,7 +67,6 @@ export async function GET(request: Request) {
       gmailCanRead: canReadMetadata(gmail),
       sentToday: sent,
       dailyCap: dailyCap(),
-      ownerName: (process.env.SENDER_NAME || "").split(" ")[0] || null,
       queue,
     });
   } catch (e) {

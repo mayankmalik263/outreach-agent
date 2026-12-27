@@ -350,5 +350,36 @@ const said = (p: Promise<any>) => p.then((r) => r.message as string, (e) => `ERR
   check("one search with the same person twice gives one lead", (await saveLeads("ai-automation", [{ ...p, linkedin_url: "https://a" }, { ...p, linkedin_url: "https://b" }])).length, 1);
 }
 
+// ---- A send that stops halfway, and a lead that you move during the reply check
+{
+  const { t, outbox } = setup([lead("stuck", { status: "sending", updated_at: ago(60) }), lead("busy", { status: "sending", updated_at: new Date().toISOString() })]);
+  await processQueue();
+  check("a stuck send asks you to look in Gmail", [t.leads.map((l) => l.status), /Sent folder/.test(t.leads[0].error), outbox.length], [["failed", "sending"], true, 0]);
+}
+{
+  const { t, outbox } = setup([lead("gone", { status: "drafted" })]);
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init: any = {}) => (String(init.body).includes('"status":"sent"') ? Response.json({ message: "no connection" }, { status: 500 }) : real(input, init))) as typeof fetch;
+  const r = await sendNow([{ kind: "lead", id: "gone", seen: t.leads[0].updated_at }], 0);
+  globalThis.fetch = real;
+  check("an email that left is never reported as not sent", [r.problems, r.sent.length, outbox.length, t.leads[0].status], [[], 1, 1, "sending"]);
+}
+{
+  const { checkReplies } = await import("../src/lib/sender");
+  const { t } = setup(["quiet", "answer", "moved"].map((id) => lead(id, { status: "sent", sent_at: ago(99), gmail_thread_id: id })));
+  t.gmail_accounts[0].scopes = google.scope;
+  const before = t.leads[0].updated_at;
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init: any = {}) => {
+    const id = String(input).match(/threads\/(\w+)/)?.[1];
+    if (!id) return real(input, init);
+    if (id === "moved") t.leads[2].status = "do_not_contact";
+    return Response.json({ messages: [{ id: "x", internalDate: "1", payload: { headers: [{ name: "From", value: id === "quiet" ? "me@test.com" : "them@x.in" }] } }] });
+  }) as typeof fetch;
+  const r = await checkReplies();
+  globalThis.fetch = real;
+  check("the reply check keeps your choice and marks only real changes", [r.checked, r.replied.length, t.leads.map((l) => l.status), t.leads[0].updated_at === before], [3, 1, ["sent", "replied", "do_not_contact"], true]);
+}
+
 console.log(failed ? `\n${failed} test(s) failed.` : "\nAll tests passed. No email was sent.");
 process.exitCode = failed ? 1 : 0;

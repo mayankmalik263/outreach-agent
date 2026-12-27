@@ -29,7 +29,6 @@ const LABEL: Record<string, [running: string, done: string]> = {
   get_stats: ["Loading stats", "Loaded stats"],
 };
 
-const CONF = CONFIDENCE;
 const chip = `${chipBase} bg-line-soft text-muted`;
 
 function LeadsTable({ leads }: { leads: any[] }) {
@@ -64,7 +63,7 @@ function LeadsTable({ leads }: { leads: any[] }) {
               <td className="min-w-[16rem] py-1.5 text-xs">
                 {l.problem ? (
                   <>
-                    <span className={`${chipBase} mr-1 ${CONF[l.problem.confidence] ?? ""}`}>{l.problem.confidence}</span>
+                    <span className={`${chipBase} mr-1 ${CONFIDENCE[l.problem.confidence] ?? ""}`}>{l.problem.confidence}</span>
                     {l.problem.task}
                   </>
                 ) : (
@@ -188,7 +187,7 @@ function Body({ tool }: { tool: ChatTool }) {
       return (
         <p className="text-sm">
           {r?.saved} card(s). Chosen:{" "}
-          <span className={`${chipBase} ${CONF[r?.chosen?.confidence] ?? ""}`}>{r?.chosen?.confidence}</span> {r?.chosen?.task}
+          <span className={`${chipBase} ${CONFIDENCE[r?.chosen?.confidence] ?? ""}`}>{r?.chosen?.confidence}</span> {r?.chosen?.task}
         </p>
       );
     case "save_draft":
@@ -266,14 +265,11 @@ function inputLine(tool: ChatTool): string | null {
   return null;
 }
 
-// Cards that are useful at a glance start open. Long text (brief, evidence) starts closed.
-const OPEN_BY_DEFAULT = new Set(["find_leads", "find_businesses", "check_sites", "search_web", "add_leads", "find_emails", "list_leads", "save_problems", "save_draft", "save_followup", "save_sample", "check_replies", "get_stats", "list_due_followups", "skip_lead", "remove_leads"]);
-
-// compact: closed at first, because the sheet next to the chat already shows the result.
-export function ToolCard({ tool, step, compact }: { tool: ChatTool; step: number; compact?: boolean }) {
+// Closed at first, because the sheet next to the chat already shows the result.
+export function ToolCard({ tool, step }: { tool: ChatTool; step: number }) {
   const running = tool.ok === undefined;
   const [open, setOpen] = useState<boolean | null>(null);
-  const isOpen = open ?? (!running && (tool.ok === false || (!compact && OPEN_BY_DEFAULT.has(tool.name))));
+  const isOpen = open ?? tool.ok === false;
   const [runLabel, doneLabel] = LABEL[tool.name] ?? [`Running ${tool.name}`, tool.name];
   const line = inputLine(tool);
   return (
