@@ -1,7 +1,7 @@
 "use client";
 // The smaller screens: Calendar, Deals, Follow-ups, Templates, Results.
 import { useState } from "react";
-import { DEALS, movesFor, stageOf, type Stage } from "@/lib/stages";
+import { DEALS, maybeSent, movesFor, stageOf, type Stage } from "@/lib/stages";
 import { fillTemplate } from "@/lib/template";
 import { Dialog, Pill, SendNow } from "./parts";
 import { followupItem, nameOf, plural, waitingItems, type DeskProps, type Followup, type Lead, type PlanItem, type Step, type Template } from "./types";
@@ -116,7 +116,8 @@ function StepRow({ step, act }: { step: Step; act: DeskProps["act"] }) {
 function FollowupCard({ f, lead, state, act, open, sending }: Pick<DeskProps, "state" | "act" | "open" | "sending"> & { f: Followup; lead: Lead }) {
   const [edit, setEdit] = useState<{ body: string; seen: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const locked = f.status === "approved" || f.status === "sending";
+  const maybe = f.status === "failed" && maybeSent(f);
+  const locked = maybe || f.status === "approved" || f.status === "sending";
   const run = async (to: "save" | "approved" | "drafted" | "cancelled") => {
     setBusy(true);
     const ok = await act({ do: "followup", id: f.id, seen: edit?.seen ?? f.updated_at, to, ...(edit && to !== "cancelled" ? { body: edit.body } : {}) });
@@ -129,8 +130,13 @@ function FollowupCard({ f, lead, state, act, open, sending }: Pick<DeskProps, "s
       {f.error && <p className="note">{f.error}</p>}
       <textarea rows={6} aria-label={`Follow-up to ${nameOf(lead)}`} disabled={locked || busy} maxLength={1500} value={edit?.body ?? f.body} onChange={(e) => setEdit({ body: e.target.value, seen: edit?.seen ?? f.updated_at })} />
       <div className="acts">
-        {!edit && <SendNow className="go" items={f.status === "sending" ? [] : [followupItem(f)]} label="Send now" state={state} act={act} sending={sending || busy} />}
-        {locked ? <button disabled={busy || f.status === "sending"} onClick={() => void run("drafted")}>Cancel send</button> : (
+        {!edit && !maybe && <SendNow className="go" items={f.status === "sending" ? [] : [followupItem(f)]} label="Send now" state={state} act={act} sending={sending || busy} />}
+        {maybe ? (
+          <>
+            <button disabled={busy} onClick={() => void run("cancelled")}>It is in Sent</button>
+            <button disabled={busy} onClick={() => void run("drafted")}>It is not in Sent</button>
+          </>
+        ) : locked ? <button disabled={busy || f.status === "sending"} onClick={() => void run("drafted")}>Cancel send</button> : (
           <>
             <button disabled={busy} onClick={() => void run("approved")} title="It goes out in office hours">{edit ? "Save and approve" : "Approve for later"}</button>
             {edit && <button disabled={busy} onClick={() => void run("save")}>Save</button>}

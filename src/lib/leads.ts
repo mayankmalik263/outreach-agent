@@ -3,7 +3,7 @@ import { alexandria, summarizeSite } from "./firecrawl";
 import { blockedBy, loadBlocklist, sameAddress } from "./gate";
 import { publishedEmailFor } from "./sitecheck";
 import { record } from "./tracker";
-import { campaignId, db, getLead, LOCKED, updateLead, type Lead } from "./db";
+import { campaignId, db, getLead, isLocked, updateLead, type Lead } from "./db";
 
 export type FoundPerson = {
   full_name: string;
@@ -234,16 +234,16 @@ async function emailWaterfall(lead: Lead): Promise<{ email: string; source: stri
 
 export async function findEmail(leadId: string): Promise<Lead> {
   const lead = await getLead(leadId);
-  if (lead.email || LOCKED.includes(lead.status)) return lead;
+  if (lead.email || isLocked(lead)) return lead;
   const hit = await emailWaterfall(lead);
   if (hit) hit.email = hit.email.toLowerCase(); // The check for double emails compares the text.
   if (!hit) {
-    await updateLead(leadId, { status: "no_email" });
+    await updateLead(lead, { status: "no_email" });
     return getLead(leadId);
   }
   const blocked = blockedBy(await loadBlocklist(), hit.email, lead.domain);
   const stop = blocked ? `On the do-not-contact list: ${blocked}` : await sameAddress({ id: leadId, email: hit.email }, true);
-  await updateLead(leadId, {
+  await updateLead(lead, {
     ...hit.patch,
     email: hit.email,
     email_source: hit.source,
@@ -257,11 +257,11 @@ export async function researchCompany(leadId: string): Promise<Lead> {
   const lead = await getLead(leadId);
   if (!lead.domain) throw new Error("This lead has no company domain.");
   const summary = await summarizeSite(lead.domain);
-  if (!summary && LOCKED.includes(lead.status)) throw new Error("Company website did not load.");
+  if (!summary && isLocked(lead)) throw new Error("Company website did not load.");
   if (!summary) {
-    await updateLead(leadId, { status: "skipped", error: "Company website did not load." });
+    await updateLead(lead, { status: "skipped", error: "Company website did not load." });
   } else {
-    await updateLead(leadId, { research: summary });
+    await updateLead(lead, { research: summary });
   }
   return getLead(leadId);
 }

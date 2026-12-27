@@ -1,6 +1,7 @@
 // The last check before an email leaves. Plain code, no AI. It runs when Mayank approves and again
 // when the queue sends, so an edit in the dashboard or a new opt-out cannot slip through.
 import { db } from "./db";
+import { maybeSent } from "./stages";
 import { hardErrors } from "./style";
 
 const MAX_WORDS = 220;
@@ -26,10 +27,10 @@ export function gateText(input: { sales: boolean; to: string | null; subject: st
 // An email that is approved also counts, except when the caller sends now.
 export async function sameAddress(lead: { id: string; email: string | null }, approvedCounts: boolean): Promise<string | null> {
   if (!lead.email) return null;
-  const { data, error } = await db().from("leads").select("id, status, sent_at").in("email", [...new Set([lead.email, lead.email.toLowerCase()])]).neq("id", lead.id);
+  const { data, error } = await db().from("leads").select("id, status, sent_at, error").in("email", [...new Set([lead.email, lead.email.toLowerCase()])]).neq("id", lead.id);
   if (error) throw new Error(`Could not check for a double email: ${error.message}`);
   const rows = data ?? [];
-  if (rows.some((l) => l.sent_at || ["sending", "sent", "replied"].includes(l.status))) return `${lead.email} already got an email from you. This is the same person twice, so skip this one.`;
+  if (rows.some((l) => l.sent_at || maybeSent(l) || ["sending", "sent", "replied"].includes(l.status))) return `${lead.email} already got an email from you. This is the same person twice, so skip this one.`;
   if (approvedCounts && rows.some((l) => l.status === "approved")) return `Another email to ${lead.email} is already approved. This is the same person twice, so skip this one.`;
   return null;
 }

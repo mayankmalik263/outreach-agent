@@ -4,7 +4,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { track } from "./activity";
-import { campaignId, campaignName, db, getLead, LOCKED, updateLead, type Lead, type Problem } from "./db";
+import { campaignId, campaignName, db, getLead, isLocked, updateLead, type Lead, type Problem } from "./db";
 import { findEmail, normalizeDomain, researchCompany, saveLeads, searchPeople } from "./leads";
 import { writingBrief } from "./brief";
 import { checkReplies, queueStatus } from "./sender";
@@ -304,8 +304,8 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
     ({ lead_id, reason }) =>
       safe(async () => {
         const lead = await getLead(lead_id);
-        if (LOCKED.includes(lead.status)) throw new Error(`Lead status is ${lead.status}. It cannot be skipped.`);
-        await updateLead(lead_id, { status: "skipped", error: reason });
+        if (isLocked(lead)) throw new Error(`Lead status is ${lead.status}${lead.sent_at ? " and an email already went out" : ""}. It cannot be skipped.`);
+        await updateLead(lead, { status: "skipped", error: reason });
         return { skipped: true, company: lead.company };
       }, (r) => `Skipped ${r?.company ?? "a lead"}`),
   );
@@ -340,8 +340,8 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
       safe(async () => {
         const lead = await getLead(lead_id);
         if (!lead.email) throw new Error("This lead has no email yet. Run find_emails first.");
-        if (LOCKED.includes(lead.status)) {
-          throw new Error(`Lead status is ${lead.status}. It cannot get a new draft.`);
+        if (isLocked(lead)) {
+          throw new Error(`Lead status is ${lead.status}${lead.sent_at ? " and an email already went out" : ""}. It cannot get a new draft.`);
         }
         const twin = await sameAddress(lead, true);
         if (twin) throw new Error(`${twin} Call skip_lead, then use another lead.`);
@@ -352,7 +352,7 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
           const also = check.warnings.length ? ` Also fix: ${check.warnings.join(" ")}` : "";
           throw new Error(`Draft not saved. ${check.errors.join(" ")}${also}`);
         }
-        await updateLead(lead_id, { subject, body, status: "drafted", error: null, note: null });
+        await updateLead(lead, { subject, body, status: "drafted", error: null, note: null });
         return {
           saved: true,
           company: lead.company ?? lead.full_name,

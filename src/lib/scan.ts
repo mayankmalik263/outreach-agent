@@ -4,7 +4,7 @@
 import { alexandria, mapSite, scrapePage, type MappedLink } from "./firecrawl";
 import { scraplingMarkdown } from "./scrapling";
 import { siteSignals } from "./signals";
-import { db, getLead, LOCKED, updateLead, type Lead, type LeadSource, type SourceKind } from "./db";
+import { db, getLead, isLocked, updateLead, type Lead, type LeadSource, type SourceKind } from "./db";
 
 const PAGE_WORDS = 600; // per page, in the evidence pack
 const PACK_WORDS = 4000; // whole evidence pack
@@ -278,9 +278,9 @@ export async function scanBusiness(leadId: string, opts: ScanOptions = {}): Prom
   if (!site.length && notes.some((n) => /rate limit/i.test(n))) {
     throw new Error(`Firecrawl rate limit: no page loaded. Wait one minute and run scan_business again. (${notes.join("; ")})`);
   }
-  await updateLead(leadId, {
+  await updateLead(lead, {
     scanned_at: new Date().toISOString(),
-    ...(site.length || LOCKED.includes(lead.status) ? {} : { status: "skipped", error: "Website did not load." }),
+    ...(site.length || isLocked(lead) ? {} : { status: "skipped", error: "Website did not load." }),
   });
   return { lead: await getLead(leadId), sources, notes };
 }

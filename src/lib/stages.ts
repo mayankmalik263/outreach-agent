@@ -5,7 +5,11 @@ export type Stage = (typeof STAGES)[number];
 export const DEALS: Stage[] = ["Contacted", "Replied", "Call", "Proposal", "Won", "Lost"];
 export const DEAL_VALUE: Partial<Record<Stage, "call" | "proposal" | "won" | "lost">> = { Call: "call", Proposal: "proposal", Won: "won", Lost: "lost" };
 
-type L = { status: string; deal_stage?: string | null; sent_at?: string | null; subject?: string | null; body?: string | null };
+// Gmail gave no clear answer, so the email can be in the person's inbox. Only Mayank can see that, in the Sent folder.
+export const MAYBE_SENT = "Maybe sent. The app got no answer from Gmail. Look in the Sent folder of Gmail before you send it again.";
+export const maybeSent = (l: { error?: string | null }) => Boolean(l.error?.includes("Maybe sent."));
+
+type L = { error?: string | null; status: string; deal_stage?: string | null; sent_at?: string | null; subject?: string | null; body?: string | null };
 
 export function stageOf(l: L): Stage {
   if (l.status === "do_not_contact") return "Do not contact";
@@ -23,7 +27,8 @@ export function movesFor(l: L): Stage[] {
   else {
     // You can meet someone without an email. "Lost" needs a conversation first, so use "Skipped" here.
     out.push("Replied", "Call", "Proposal", "Won");
-    if (!l.sent_at) out.push("Skipped");
+    if (maybeSent(l)) out.push("Contacted");
+    else if (!l.sent_at) out.push("Skipped");
     if (["approved", "skipped", "failed"].includes(l.status) && !l.sent_at) out.push(l.subject && l.body ? "Drafted" : "Found");
   }
   out.push("Do not contact");

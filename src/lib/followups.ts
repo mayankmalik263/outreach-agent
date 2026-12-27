@@ -1,5 +1,6 @@
 // Follow-ups: up to three short notes in the same Gmail thread, a few working days apart (sequence_steps).
 import { db, getLead, type Followup, type Lead } from "./db";
+import { maybeSent } from "./stages";
 import { record } from "./tracker";
 import { checkFollowup } from "./style";
 
@@ -30,7 +31,7 @@ export type DueLead = Lead & { working_days: number; followup_number: number };
 export async function dueFollowups(days?: number): Promise<DueLead[]> {
   const [{ data: leads, error }, { data: fus }, steps] = await Promise.all([
     db().from("leads").select("*").eq("status", "sent").not("gmail_thread_id", "is", null).order("sent_at"),
-    db().from("followups").select("lead_id, status, sent_at, updated_at"),
+    db().from("followups").select("lead_id, status, sent_at, updated_at, error"),
     loadSteps(),
   ]);
   if (error) throw new Error(error.message);
@@ -38,7 +39,7 @@ export async function dueFollowups(days?: number): Promise<DueLead[]> {
   const today = new Date();
   return (leads as Lead[]).flatMap((l) => {
     const own = (fus ?? []).filter((f) => f.lead_id === l.id);
-    if (!l.sent_at || l.deal_stage || own.some((f) => ["drafted", "approved", "sending"].includes(f.status))) return [];
+    if (!l.sent_at || l.deal_stage || own.some((f) => maybeSent(f) || ["drafted", "approved", "sending"].includes(f.status))) return [];
     // A follow-up that you dropped uses its step too, so it does not come back the same day.
     const done = own.filter((f) => f.status === "sent" || f.status === "cancelled");
     const next = on[done.length];
@@ -53,7 +54,9 @@ export async function saveFollowup(leadId: string, body: string): Promise<{ foll
   const lead = await getLead(leadId);
   if (lead.status !== "sent") throw new Error(`Lead status is ${lead.status}. Only sent leads with no reply get a follow-up.`);
   if (!lead.gmail_thread_id) throw new Error("The first email has no Gmail thread ID.");
-  const { data: done } = await db().from("followups").select("id").eq("lead_id", leadId).eq("status", "sent");
+  const { data: own } = await db().from("followups").select("status, error").eq("lead_id", leadId);
+  if (own?.some(maybeSent)) throw new Error("The last follow-up was maybe sent. Mayank must look in Gmail first.");
+  const done = own?.filter((f) => f.status === "sent");
   const allowed = (await loadSteps()).filter((x) => x.enabled).length;
   if ((done?.length ?? 0) >= allowed) throw new Error(`This lead already got ${done?.length ?? 0} follow-up(s). The sequence allows ${allowed}.`);
   const check = checkFollowup(body);

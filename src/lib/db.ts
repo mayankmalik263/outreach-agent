@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { env } from "./env";
+import { maybeSent } from "./stages";
 import { record, tracking } from "./tracker";
 
 export type LeadStatus =
@@ -15,8 +16,9 @@ export type LeadStatus =
   | "do_not_contact"
   | "failed";
 
-// Claude's tools must not move a lead out of these statuses. Only the owner and the send queue can.
-export const LOCKED: readonly LeadStatus[] = ["approved", "sending", "sent", "replied", "do_not_contact"];
+// Claude's tools must not change these leads: approved, blocked, or already contacted (a bounce has a sent date too).
+const LOCKED: readonly LeadStatus[] = ["approved", "sending", "sent", "replied", "do_not_contact"];
+export const isLocked = (l: Lead) => LOCKED.includes(l.status) || Boolean(l.sent_at) || maybeSent(l);
 
 export type Lead = {
   id: string;
@@ -134,13 +136,18 @@ export async function campaignId(name: string): Promise<string> {
 // A hint for the owner when a column or a table of the Daily desk is not there yet.
 export const needsDesk = (message: string) => (/schema cache|does not exist/i.test(message) ? " Run supabase/migrations/005_daily_desk.sql in Supabase first." : "");
 
-export async function updateLead(id: string, patch: Partial<Lead>): Promise<void> {
+// `lead` is the version that the caller checked. If its status changed since then, nothing is written.
+export async function updateLead(lead: Pick<Lead, "id" | "status">, patch: Partial<Lead>): Promise<void> {
+  const { id } = lead;
   const before = tracking() ? await getLead(id) : null;
-  const { error } = await db()
+  const { data, error } = await db()
     .from("leads")
     .update({ ...patch, updated_at: new Date().toISOString() })
-    .eq("id", id);
+    .eq("id", id)
+    .eq("status", lead.status)
+    .select("id");
   if (error) throw new Error(`Could not update lead ${id}: ${error.message}${needsDesk(error.message)}`);
+  if (!data?.length) throw new Error("This lead changed while you worked on it, so nothing was saved. Look at its new status first.");
   if (before) record({ table: "leads", id, before, after: patch });
 }
 

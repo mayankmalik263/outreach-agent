@@ -6,10 +6,10 @@ import { tracker, type Change, type Row } from "./tracker";
 
 export type Activity = { id: string; who: "you" | "claude" | "app"; label: string; changes: Change[]; undoable: boolean; undone_at: string | null; created_at: string };
 
-// Only these columns are put back. The rest (dates, problem cards, sources) stay as they are.
+// Only these columns are put back. The rest (other dates, problem cards, sources) stay as they are.
 const KEYS = [
   "status", "subject", "body", "email", "email_source", "error", "note", "tags", "my_notes", "deal_stage", "send_after",
-  "replied_at", "campaign_id", "full_name", "first_name", "last_name", "company", "title", "location",
+  "sent_at", "replied_at", "campaign_id", "full_name", "first_name", "last_name", "company", "title", "location",
 ];
 const GONE = ["sending", "sent", "replied"];
 const same = (a: unknown, b: unknown) => {
@@ -75,13 +75,14 @@ export async function track<T>(who: Activity["who"], label: (result: T | undefin
   return { result: result as T, activityId };
 }
 
-export async function undoActivity(id: string): Promise<{ undone: number; kept: number }> {
+export async function undoActivity(id: string): Promise<{ undone: number; kept: number; drafts: number }> {
   const now = new Date().toISOString();
   // Claim it first, so two clicks cannot undo it twice.
   const { data: hit, error } = await db().from("activity").update({ undone_at: now }).eq("id", id).is("undone_at", null).select("*");
   if (error) throw new Error(error.message);
   if (!hit?.length) throw new Error("This change is already undone.");
   let undone = 0;
+  let drafts = 0; // approvals that this undo took back
   const changes = (hit[0] as Activity).changes;
   for (const c of [...changes].reverse()) {
     const { data: row } = await db().from(c.table).select("*").eq("id", c.id).maybeSingle();
@@ -89,12 +90,16 @@ export async function undoActivity(id: string): Promise<{ undone: number; kept: 
     if (!row || Object.keys(c.after).some((k) => !same(row[k], c.after[k]))) continue;
     if (GONE.includes(row.status) && ["subject", "body", "email"].some((k) => k in c.after)) continue;
     let patch: Row;
-    if (c.before) patch = { ...c.before, ...(c.before.status === "approved" || c.before.status === "sending" ? { status: "drafted" } : {}) };
+    // You approved the text and the address that you saw. With another text or address, it needs a new approval.
+    const unapprove = row.status === "approved" && ["subject", "body", "email"].some((k) => k in c.after);
+    if (c.before) patch = { ...c.before, ...(unapprove || c.before.status === "approved" || c.before.status === "sending" ? { status: "drafted" } : {}) };
     else if (c.table === "followups") patch = { status: "cancelled" };
     else patch = { status: "skipped", error: `${MARK}${row.status}.` };
     const { data: done, error: e } = await db().from(c.table).update({ ...patch, updated_at: now }).eq("id", c.id).eq("updated_at", row.updated_at).select("id");
-    if (!e && done?.length) undone++;
+    if (e || !done?.length) continue;
+    undone++;
+    if (unapprove) drafts++;
   }
   if (!undone) await db().from("activity").update({ undone_at: null }).eq("id", id);
-  return { undone, kept: changes.length - undone };
+  return { undone, kept: changes.length - undone, drafts };
 }

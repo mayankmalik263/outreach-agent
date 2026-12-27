@@ -55,7 +55,7 @@ export async function saveProblems(
   problems: ProblemInput[],
   chosenIndex?: number,
 ): Promise<{ saved: Problem[]; chosen: Problem }> {
-  await getLead(leadId);
+  const lead = await getLead(leadId);
   const sources = await loadSources(leadId);
   if (!sources.length) throw new Error("This lead has no saved sources. Run scan_business first.");
   const byRef = new Map(sources.map((s) => [s.ref, s]));
@@ -80,7 +80,7 @@ export async function saveProblems(
       : problems.map((p, i) => ({ i, r: RANK[p.confidence] })).sort((a, b) => a.r - b.r || a.i - b.i)[0].i;
 
   // A new set of cards replaces the old ones. Cards Mayank rejected stay, so they are not picked again.
-  await updateLead(leadId, { problem_id: null });
+  await updateLead(lead, { problem_id: null });
   await db().from("lead_problems").delete().eq("lead_id", leadId).eq("rejected", false);
   const { data, error } = await db()
     .from("lead_problems")
@@ -103,7 +103,7 @@ export async function saveProblems(
   if (error) throw new Error(`Could not save problems: ${error.message}`);
   const saved = data as Problem[];
   const chosen = saved.find((p) => p.chosen)!;
-  await updateLead(leadId, { problem_id: chosen.id, note: null });
+  await updateLead(lead, { problem_id: chosen.id, note: null });
   return { saved, chosen };
 }
 
@@ -122,18 +122,17 @@ export async function listProblems(leadId: string): Promise<Problem[]> {
 // Dashboard "Wrong problem": reject the chosen card, switch to the next card, and send the lead back to Claude.
 export async function rejectChosenProblem(leadId: string): Promise<Problem | null> {
   const lead = await getLead(leadId);
-  if (lead.problem_id) {
-    await db().from("lead_problems").update({ rejected: true, chosen: false }).eq("id", lead.problem_id);
-  }
-  const rest = (await listProblems(leadId)).filter((p) => !p.rejected).sort((a, b) => RANK[a.confidence] - RANK[b.confidence]);
+  const rest = (await listProblems(leadId)).filter((p) => !p.rejected && p.id !== lead.problem_id).sort((a, b) => RANK[a.confidence] - RANK[b.confidence]);
   const next = rest[0] ?? null;
-  if (next) await db().from("lead_problems").update({ chosen: true }).eq("id", next.id);
-  await updateLead(leadId, {
+  // The lead first: it stops here if the email left in the meantime.
+  await updateLead(lead, {
     problem_id: next?.id ?? null,
     status: "ready",
     note: next
       ? "Mayank marked the problem as wrong. Rewrite the email about the next problem card."
       : "Mayank marked the problem as wrong. Find a new problem (scan_business, then save_problems), or skip the lead.",
   });
+  if (lead.problem_id) await db().from("lead_problems").update({ rejected: true, chosen: false }).eq("id", lead.problem_id);
+  if (next) await db().from("lead_problems").update({ chosen: true }).eq("id", next.id);
   return next;
 }

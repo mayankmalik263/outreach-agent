@@ -9,7 +9,7 @@ import { buildPlan, dayStart, planDays } from "./plan";
 import { rejectChosenProblem } from "./problems";
 import { removeLeads, restoreLeads } from "./removed";
 import { queueStatus, sendNow, sentToday } from "./sender";
-import { DEAL_VALUE, movesFor, STAGES, stageOf, type Stage } from "./stages";
+import { DEAL_VALUE, maybeSent, movesFor, STAGES, stageOf, type Stage } from "./stages";
 import { isSales } from "./style";
 import { fillTemplate } from "./template";
 import { record } from "./tracker";
@@ -120,7 +120,7 @@ async function editCell(lead: Lead, field: string, raw: string): Promise<Partial
   // The email address.
   const email = value.toLowerCase();
   if (lead.status === "approved") throw new Error("This email is approved. Cancel the send first, then change the address.");
-  if (lead.sent_at || ["sending", "sent", "replied"].includes(lead.status)) throw new Error("The email already went to the old address, so the app keeps it.");
+  if (lead.sent_at || maybeSent(lead) || ["sending", "sent", "replied"].includes(lead.status)) throw new Error("The email already went to the old address, so the app keeps it.");
   if (!email) {
     if (lead.status === "drafted") throw new Error("A draft needs an email address.");
     return { email: null, email_source: null, ...(lead.status === "ready" ? { status: "new" } : {}) };
@@ -141,11 +141,11 @@ async function moveStage(lead: Lead, to: Stage) {
   // Migration 005 adds deal_stage. Without it, only the older moves work.
   const clear = lead.deal_stage ? { deal_stage: null } : {};
   let patch: Partial<Lead>;
-  if (to === "Do not contact") patch = { status: "do_not_contact", error: null, ...clear };
+  if (to === "Do not contact") patch = { status: "do_not_contact", error: /^Bounced/.test(lead.error ?? "") ? lead.error : null, ...clear }; // The bounce stop counts it.
   else if (to === "Skipped") patch = { status: "skipped", error: null };
   else if (to === "Drafted") patch = { status: "drafted", error: null };
   else if (to === "Found") patch = { status: lead.email ? "ready" : "new", error: null };
-  else if (to === "Contacted") patch = { status: "sent", replied_at: null, ...clear };
+  else if (to === "Contacted") patch = { status: "sent", sent_at: lead.sent_at ?? lead.updated_at, error: null, replied_at: null, ...clear };
   else if (to === "Lost") patch = { deal_stage: "lost" };
   else patch = { status: "replied", replied_at: lead.replied_at ?? now(), error: null, ...(deal ? { deal_stage: deal } : clear) };
   if (!(await patchLead(lead, patch))) throw new Error(CHANGED);
@@ -158,7 +158,7 @@ export async function runDesk(a: DeskAction): Promise<DeskResult> {
       const lead = await getLead(a.id);
       const patch = await editCell(lead, a.field, a.value);
       const label = { company: "company name", full_name: "person", location: "place", email: "email address", tags: "tags", my_notes: "note" }[a.field];
-      const { activityId } = await track("you", () => `Changed the ${label} of ${nameOf(lead)}`, () => updateLead(a.id, patch));
+      const { activityId } = await track("you", () => `Changed the ${label} of ${nameOf(lead)}`, () => updateLead(lead, patch));
       return { message: "Saved", activityId };
     }
     case "stage": {
@@ -180,8 +180,8 @@ export async function runDesk(a: DeskAction): Promise<DeskResult> {
           for (const item of a.items) {
             const lead = leads.get(item.id);
             if (!lead) continue;
-            const ready = lead.status === "drafted" || (lead.status === "failed" && !lead.sent_at);
-            const errors = !ready ? [`It is in ${stageOf(lead)}, not a draft.`] : Date.parse(lead.updated_at) !== Date.parse(item.seen) ? ["It changed since you looked at it. Read it again."] : await approvalErrors(lead, list);
+            const ready = ["drafted", "failed"].includes(lead.status) && !lead.sent_at && !maybeSent(lead);
+            const errors = maybeSent(lead) ? [lead.error!] : !ready ? [`It is in ${stageOf(lead)}, not a draft.`] : Date.parse(lead.updated_at) !== Date.parse(item.seen) ? ["It changed since you looked at it. Read it again."] : await approvalErrors(lead, list);
             if (!errors.length && !(await patchLead(lead, { status: "approved", approved_at: now(), error: null } as Partial<Lead>))) errors.push(CHANGED);
             if (errors.length) problems.push(`${nameOf(lead)}: ${errors.join(" ")}`);
             else {
@@ -203,7 +203,7 @@ export async function runDesk(a: DeskAction): Promise<DeskResult> {
     }
     case "save_email": {
       const lead = await getLead(a.id);
-      if (!["drafted", "failed", "ready"].includes(lead.status) || lead.sent_at) throw new Error("Only a draft can change. If it is approved, cancel the send first.");
+      if (!["drafted", "failed", "ready"].includes(lead.status) || lead.sent_at || maybeSent(lead)) throw new Error("Only a draft can change. If it is approved, cancel the send first.");
       if (Date.parse(lead.updated_at) !== Date.parse(a.seen)) throw new Error("Claude or the app changed this email while you typed. Copy your text, press Cancel, and look at the new version.");
       const { activityId } = await track("you", () => `Edited the email to ${nameOf(lead)}`, async () => {
         if (!(await patchLead(lead, { subject: a.subject, body: a.body, status: "drafted", error: null }))) throw new Error(CHANGED);
@@ -283,7 +283,7 @@ export async function runDesk(a: DeskAction): Promise<DeskResult> {
     case "undo": {
       const r = await undoActivity(a.id);
       if (!r.undone) throw new Error("This cannot be undone now. The lead changed again, or the email is already sent.");
-      return { message: `Undone.${r.kept ? ` ${s(r.kept, "lead")} stay as they are, because they changed again.` : ""}` };
+      return { message: `Undone.${r.drafts ? " The email is a draft again, because its text or address changed. Approve it again to send it." : ""}${r.kept ? ` ${s(r.kept, "lead")} stay as they are, because they changed again.` : ""}` };
     }
     case "restore": {
       const r = await restoreLeads();
@@ -300,6 +300,7 @@ async function changeFollowup(a: Extract<DeskAction, { do: "followup" }>): Promi
   if (["sent", "sending", "cancelled"].includes(f.status)) throw new Error(`This follow-up is already ${f.status}.`);
   if (Date.parse(f.updated_at) !== Date.parse(a.seen)) throw new Error("This follow-up changed since you looked at it. Read it again.");
   if (a.body && f.status === "approved") throw new Error("Cancel the send first, then change the text.");
+  if (maybeSent(f) && !["drafted", "cancelled"].includes(a.to)) throw new Error(f.error!);
   const body = a.body ?? f.body;
   if (a.to === "approved") {
     if (lead.status !== "sent") throw new Error(`The lead is in ${stageOf(lead)}. Follow-ups go only to people who did not reply.`);
@@ -307,7 +308,7 @@ async function changeFollowup(a: Extract<DeskAction, { do: "followup" }>): Promi
     if (errors.length) throw new Error(`Not approved. ${errors.join(" ")}`);
   }
   const status = a.to === "save" ? "drafted" : a.to;
-  const verb = { save: "Edited", approved: "Approved", drafted: "Cancelled the send of", cancelled: "Dropped" }[a.to];
+  const verb = { save: "Edited", approved: "Approved", drafted: f.status === "failed" ? "Made a draft again of" : "Cancelled the send of", cancelled: "Dropped" }[a.to];
   const { activityId } = await track("you", () => `${verb} the follow-up to ${nameOf(lead)}`, async () => {
     const { data: hit, error: e } = await db()
       .from("followups")
@@ -317,9 +318,9 @@ async function changeFollowup(a: Extract<DeskAction, { do: "followup" }>): Promi
       .select("id");
     must(e);
     if (!hit?.length) throw new Error("This follow-up changed a moment ago. Read it again.");
-    record({ table: "followups", id: f.id, before: { status: f.status, body: f.body }, after: { status, body } });
+    record({ table: "followups", id: f.id, before: { status: f.status, body: f.body, error: f.error }, after: { status, body, error: null } });
   });
-  return { message: { save: "Saved", approved: `Follow-up approved.${a.to === "approved" ? await whenItGoes() : ""}`, drafted: "Send cancelled.", cancelled: "Follow-up dropped." }[a.to], activityId, approved: a.to === "approved" };
+  return { message: { save: "Saved", approved: `Follow-up approved.${a.to === "approved" ? await whenItGoes() : ""}`, drafted: f.status === "failed" ? "It is a draft again." : "Send cancelled.", cancelled: "Follow-up dropped." }[a.to], activityId, approved: a.to === "approved" };
 }
 
 async function applyTemplate(templateId: string, leadIds: string[]): Promise<DeskResult> {

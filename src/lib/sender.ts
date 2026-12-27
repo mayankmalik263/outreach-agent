@@ -3,7 +3,7 @@ import { campaignName, db, getLead, type Followup, type Lead } from "./db";
 import { dailyCap } from "./env";
 import { blockedBy, gateText, loadBlocklist, sameAddress, type Blocklist } from "./gate";
 import { canReadMetadata, gmailReady, connectedGmail, sendEmail, threadMessages } from "./gmail";
-import { stageOf } from "./stages";
+import { MAYBE_SENT, maybeSent, stageOf } from "./stages";
 import { isSales } from "./style";
 import { appTimeZone, nextOpen, recipientZone, windowOpen } from "./window";
 
@@ -76,7 +76,7 @@ export async function pauseReason(): Promise<string | null> {
     .limit(50);
   if (e2) throw new Error(`Could not read the bounce rate: ${e2.message}`);
   const sent = (data ?? []).length;
-  const bounced = (data ?? []).filter((l) => l.status === "failed" && /^Bounced/.test(l.error ?? "")).length;
+  const bounced = (data ?? []).filter((l) => /^Bounced/.test(l.error ?? "")).length;
   if (bounced < MIN_BOUNCES || bounced / sent <= MAX_BOUNCE_RATE) return null;
   return `${bounced} of the last ${sent} emails bounced. Check the addresses before you resume.`;
 }
@@ -93,6 +93,9 @@ export async function setPaused(paused: boolean): Promise<void> {
 }
 
 const now = () => new Date().toISOString();
+const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+// The first words of the activity line.
+const outcome = (r: { sent: Lead | null; failed: Lead | null }) => (r.sent ? "Sent" : r.failed && maybeSent(r.failed) ? "Got no answer from Gmail for" : "Could not send");
 
 async function sendFirst(lead: Lead): Promise<{ sent: Lead | null; failed: Lead | null }> {
   let res: Awaited<ReturnType<typeof sendEmail>>;
@@ -102,7 +105,7 @@ async function sendFirst(lead: Lead): Promise<{ sent: Lead | null; failed: Lead 
   } catch (e) {
     const { data: updated } = await db()
       .from("leads")
-      .update({ status: "failed", error: String(e), updated_at: now() })
+      .update({ status: "failed", error: why(e), updated_at: now() })
       .eq("id", lead.id)
       .select("*")
       .single();
@@ -137,14 +140,14 @@ async function sendFollowup(f: Followup): Promise<{ sent: Lead | null; failed: L
       .eq("id", f.id);
     return { sent: lead, failed: null };
   } catch (e) {
-    await db().from("followups").update({ status: "failed", error: String(e), updated_at: now() }).eq("id", f.id);
-    return { sent: null, failed: { ...lead, error: `Follow-up: ${String(e)}` } };
+    await db().from("followups").update({ status: "failed", error: why(e), updated_at: now() }).eq("id", f.id);
+    return { sent: null, failed: { ...lead, error: `Follow-up: ${why(e)}` } };
   }
 }
 
 // The app stopped in the middle of a send. Only Gmail knows if that email left, so Mayank must look.
 async function releaseStuck(): Promise<void> {
-  const patch = { status: "failed", error: "The app stopped while it sent this email. Look in the Sent folder of Gmail before you send it again.", updated_at: now() };
+  const patch = { status: "failed", error: MAYBE_SENT, updated_at: now() };
   const old = new Date(Date.now() - 10 * 60_000).toISOString();
   for (const { error } of await Promise.all((["leads", "followups"] as const).map((t) => db().from(t).update(patch).eq("status", "sending").lte("updated_at", old)))) if (error) throw new Error(`Queue error: ${error.message}`);
 }
@@ -192,6 +195,7 @@ async function nextLead(blocklist: Blocklist): Promise<Lead | null> {
     .from("leads")
     .select("*")
     .eq("status", "approved")
+    .is("sent_at", null)
     .order("approved_at", { ascending: true, nullsFirst: true })
     .order("updated_at", { ascending: true })
     .limit(200);
@@ -250,7 +254,7 @@ export async function processQueue(): Promise<{ sent: Lead | null; failed: Lead 
   if (!claimed) return nothing;
   const out = lead ? await sendFirst(lead) : await sendFollowup(followup!);
   const who = out.sent ?? out.failed;
-  if (who) await note("app", `${out.sent ? "Sent" : "Could not send"} the ${lead ? "email" : "follow-up"} to ${who.company || who.full_name}`);
+  if (who) await note("app", `${outcome(out)} the ${lead ? "email" : "follow-up"} to ${who.company || who.full_name}`);
   return out;
 }
 
@@ -290,6 +294,10 @@ export async function sendNow(items: SendItem[], gapMs = 1500): Promise<SendNowR
       fail(f ? `the follow-up is already ${f.status}.` : `it is in ${stageOf(lead)}.`);
       continue;
     }
+    if (maybeSent(row)) {
+      fail(MAYBE_SENT);
+      continue;
+    }
     if (Date.parse(row.updated_at) !== Date.parse(item.seen)) {
       fail("it changed since you looked at it. Read it again.");
       continue;
@@ -313,7 +321,7 @@ export async function sendNow(items: SendItem[], gapMs = 1500): Promise<SendNowR
       continue;
     }
     const r = f ? await sendFollowup(f) : await sendFirst(lead);
-    await note(r.sent ? "you" : "app", `${r.sent ? "Sent" : "Could not send"} the ${f ? "follow-up" : "email"} to ${name}${r.sent ? " now" : ""}`);
+    await note(r.sent ? "you" : "app", `${outcome(r)} the ${f ? "follow-up" : "email"} to ${name}${r.sent ? " now" : ""}`);
     if (r.sent) out.sent.push(name);
     else fail(r.failed?.error ?? "Gmail did not accept it.");
   }

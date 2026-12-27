@@ -236,7 +236,7 @@ const said = (p: Promise<any>) => p.then((r) => r.message as string, (e) => `ERR
   check("a second undo is refused", /already undone/.test(await said(runDesk({ do: "undo", id: act.id }))), true);
   const old = seen(0);
   await new Promise((r) => setTimeout(r, 5));
-  await track("claude", () => "Wrote the email", () => updateLead("d1", { body: `New text. ${good}` }));
+  await track("claude", () => "Wrote the email", () => updateLead(t.leads[0], { body: `New text. ${good}` }));
   check("a text that changed after you read it is not approved", [/Read it again/.test(await said(runDesk({ do: "approve", items: [old] }))), t.leads[0].status], [true, "drafted"]);
   check("your edit does not overwrite Claude's new text", [/while you typed/.test(await said(runDesk({ do: "save_email", ...old, subject: "mine", body: good }))), /New text/.test(t.leads[0].body)], [true, true]);
   await runDesk({ do: "undo", id: t.activity.at(-1).id });
@@ -354,7 +354,7 @@ const said = (p: Promise<any>) => p.then((r) => r.message as string, (e) => `ERR
 {
   const { t, outbox } = setup([lead("stuck", { status: "sending", updated_at: ago(60) }), lead("busy", { status: "sending", updated_at: new Date().toISOString() })]);
   await processQueue();
-  check("a stuck send asks you to look in Gmail", [t.leads.map((l) => l.status), /Sent folder/.test(t.leads[0].error), outbox.length], [["failed", "sending"], true, 0]);
+  check("a stuck send asks you to look in Gmail", [t.leads.map((l) => l.status), /Maybe sent/.test(t.leads[0].error), outbox.length], [["failed", "sending"], true, 0]);
 }
 {
   const { t, outbox } = setup([lead("gone", { status: "drafted" })]);
@@ -379,6 +379,92 @@ const said = (p: Promise<any>) => p.then((r) => r.message as string, (e) => `ERR
   const r = await checkReplies();
   globalThis.fetch = real;
   check("the reply check keeps your choice and marks only real changes", [r.checked, r.replied.length, t.leads.map((l) => l.status), t.leads[0].updated_at === before], [3, 1, ["sent", "replied", "do_not_contact"], true]);
+}
+
+// ---- Two things at the same time, and sends with no clear answer
+{
+  const { registerTools } = await import("../src/lib/mcp-tools");
+  const { findEmail } = await import("../src/lib/leads");
+  const { dueFollowups } = await import("../src/lib/followups");
+  const tools: Record<string, (a: any) => Promise<any>> = {};
+  registerTools({ registerTool: (name: string, _c: unknown, run: any) => (tools[name] = run) } as any, { dashboardUrl: "x" });
+  const claude = async (name: string, args: any) => String((await tools[name](args)).content[0].text);
+  const item = (l: any, kind: "lead" | "followup" = "lead") => ({ kind, id: l.id, seen: l.updated_at });
+  // Runs `act` one time, just before the first request that matches. It can return its own answer.
+  const during = (match: (url: string) => boolean, act: (go: () => Promise<Response>) => Promise<Response | void>) => {
+    const real = globalThis.fetch;
+    let done = false;
+    globalThis.fetch = (async (input: any, init: any = {}) => {
+      if (done || !match(String(input.url ?? input))) return real(input, init);
+      done = true;
+      return (await act(() => real(input, init) as Promise<Response>)) ?? real(input, init);
+    }) as typeof fetch;
+  };
+  {
+    const { t, outbox } = setup([lead("rw", { status: "drafted", first_name: "Rw" })]);
+    t.campaigns[0].name = "internship";
+    during((u) => u.includes("/campaigns"), async () => void (await sendNow([item(t.leads[0])], 0)));
+    const answer = await claude("save_draft", { lead_id: "rw", subject: "second text", body: good });
+    check("a rewrite cannot turn a sent email into a draft", [/changed while/.test(answer), t.leads[0].status, t.leads[0].subject, outbox.length], [true, "sent", "cv formatting", 1]);
+  }
+  {
+    const { t } = setup([lead("dn", { status: "new", email: null, first_name: "Dn", last_name: "Doe" })]);
+    let moved = false;
+    during((u) => !u.startsWith(FAKE_URL), async () => { moved = true; await runDesk({ do: "stage", id: "dn", to: "Do not contact" }); });
+    const answer = await said(findEmail("dn"));
+    check("an email search keeps Do not contact", [moved, /changed while/.test(answer), t.leads[0].status], [true, true, "do_not_contact"]);
+  }
+  {
+    const { t, outbox } = setup(["a", "b", "c"].map((x) => lead(x, { status: "failed", sent_at: ago(3000), error: "Bounced: x" })));
+    const draft = await claude("save_draft", { lead_id: "a", subject: "new text", body: good });
+    const skip = await claude("skip_lead", { lead_id: "b", reason: "address bounced" });
+    await runDesk({ do: "stage", id: "c", to: "Do not contact" });
+    check("Claude cannot change a bounced lead, and the bounce stop stays on", [/already went out/.test(draft), /already went out/.test(skip), t.leads.map((l) => l.status), /3 of the last 3/.test((await pauseReason()) ?? "")], [true, true, ["failed", "failed", "do_not_contact"], true]);
+    Object.assign(t.leads[0], { status: "approved", error: null });
+    t.leads.length = 1;
+    await processQueue();
+    check("the queue never sends a second first email", outbox.length, 0);
+  }
+  {
+    const { t, outbox } = setup([lead("net"), lead("twin", { status: "drafted", email: "net@net.com" })]);
+    during((u) => u.includes("messages/send"), async (go) => { await go(); throw new TypeError("fetch failed"); });
+    const first = await sendNow([item(t.leads[0])], 0);
+    const again = await sendNow([item(t.leads[0])], 0);
+    const approve = await said(runDesk({ do: "approve", items: [{ id: "net", seen: t.leads[0].updated_at }] }));
+    const twin = await sendNow([item(t.leads[1])], 0);
+    const text = await claude("save_draft", { lead_id: "net", subject: "new text", body: good });
+    check("no answer from Gmail: no second email in any way", [first, again].map((r) => /Maybe sent/.test(r.problems[0])).concat(/Maybe sent/.test(approve), twin.problems.length === 1, /cannot get a new draft/.test(text), outbox.length === 1), Array(6).fill(true));
+    const yes = await runDesk({ do: "stage", id: "net", to: "Contacted" });
+    const sent = [t.leads[0].status, Boolean(t.leads[0].sent_at), t.leads[0].error];
+    await runDesk({ do: "undo", id: yes.activityId! });
+    const undone = [t.leads[0].status, t.leads[0].sent_at, /Maybe sent/.test(t.leads[0].error)];
+    await runDesk({ do: "stage", id: "net", to: "Drafted" });
+    await sendNow([item(t.leads[0])], 0);
+    check("you say if it is in Sent, with undo", [sent, undone, t.leads[0].status, outbox.length], [["sent", true, null], ["failed", null, true], "sent", 2]);
+  }
+  {
+    const { t, outbox } = setup([lead("no")]);
+    during((u) => u.includes("messages/send"), async () => Response.json({ error: { message: "Invalid To header" } }, { status: 400 }));
+    await sendNow([item(t.leads[0])], 0);
+    await sendNow([item(t.leads[0])], 0);
+    check("a clear no from Gmail can be sent again", [t.leads[0].status, outbox.length], ["sent", 1]);
+  }
+  {
+    const { t, outbox } = setup([lead("fu", { status: "sent", sent_at: ago(60 * 24 * 14), gmail_thread_id: "t1" })], [{ id: "f1", lead_id: "fu", body: good, status: "approved", sent_at: null, approved_at: ago(9), updated_at: ago(9) }]);
+    during((u) => u.includes("messages/send"), async (go) => { await go(); throw new TypeError("fetch failed"); });
+    await sendNow([item(t.followups[0], "followup")], 0);
+    const again = await sendNow([item(t.followups[0], "followup")], 0);
+    const approve = await said(runDesk({ do: "followup", id: "f1", seen: t.followups[0].updated_at, to: "approved" }).catch((e) => Promise.reject(e)));
+    check("a follow-up with no answer waits for you", [/Maybe sent/.test(again.problems[0]), /Maybe sent/.test(approve), (await dueFollowups()).length, outbox.length], [true, true, 0, 1]);
+  }
+  {
+    const { t, outbox } = setup([lead("un", { status: "drafted", body: `Old text. ${good}` })]);
+    const edit = await runDesk({ do: "save_email", id: "un", seen: t.leads[0].updated_at, subject: "cv formatting", body: `New text. ${good}` });
+    await runDesk({ do: "approve", items: [{ id: "un", seen: t.leads[0].updated_at }] });
+    const undo = await runDesk({ do: "undo", id: edit.activityId! });
+    await processQueue();
+    check("undo of the text takes the approval back", [/draft again/.test(undo.message), t.leads[0].status, /^Old/.test(t.leads[0].body), outbox.length], [true, "drafted", true, 0]);
+  }
 }
 
 console.log(failed ? `\n${failed} test(s) failed.` : "\nAll tests passed. No email was sent.");

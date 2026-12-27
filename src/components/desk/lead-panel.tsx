@@ -1,7 +1,7 @@
 "use client";
 // Everything about one lead: evidence, email, notes and history.
 import { useState } from "react";
-import { stageOf } from "@/lib/stages";
+import { maybeSent, stageOf } from "@/lib/stages";
 import { Evidence, Pill, SendNow, useDetail } from "./parts";
 import { leadItem, nameOf, type Detail, type DeskProps, type Lead } from "./types";
 
@@ -51,6 +51,12 @@ export function LeadPanel({ lead, state, act, open, say, sending, review }: Desk
           {lead.gmail_thread_id && <a href={`https://mail.google.com/mail/#all/${lead.gmail_thread_id}`} target="_blank" rel="noreferrer">Open in Gmail</a>}
         </p>
         {lead.error && <p className="note">{lead.error}</p>}
+        {lead.status === "failed" && maybeSent(lead) && (
+          <div className="acts">
+            <button onClick={() => void act({ do: "stage", id: lead.id, to: "Contacted" })}>It is in Sent</button>
+            <button onClick={() => void act({ do: "stage", id: lead.id, to: "Drafted" })}>It is not in Sent</button>
+          </div>
+        )}
         <h3>Manual task</h3>
         <p>{card?.task ?? "Not checked yet"}</p>
         <Evidence detail={detail} problemId={lead.problem_id} />

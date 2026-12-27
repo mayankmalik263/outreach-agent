@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- provider and Google JSON responses are untyped; fields are checked at use. */
 import { db } from "./db";
 import { env } from "./env";
+import { MAYBE_SENT } from "./stages";
 
 // gmail.send lets the app send mail. gmail.metadata lets it see who wrote each message in a thread
 // (for the reply check), but NOT the text of any email.
@@ -186,9 +187,11 @@ export async function sendEmail(msg: OutgoingEmail): Promise<{ id: string; threa
     method: "POST",
     headers: { Authorization: `Bearer ${access_token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ raw: base64url(raw), ...(msg.threadId ? { threadId: msg.threadId } : {}) }),
-  });
-  const json = await res.json();
-  if (!res.ok) throw new Error(`Gmail send failed: ${json.error?.message ?? res.status}`);
+  }).catch(() => null);
+  const json = await res?.json().catch(() => null);
+  // Only a clear "no" from Gmail means that the email did not leave.
+  if (!res || res.status >= 500 || (res.ok && !json?.id)) throw new Error(MAYBE_SENT);
+  if (!res.ok) throw new Error(`Gmail send failed: ${json?.error?.message ?? res.status}`);
   // Gmail can replace the Message-ID. With read access, store the real one.
   if (canReadMetadata(account)) {
     try {
