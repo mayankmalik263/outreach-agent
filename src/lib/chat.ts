@@ -72,11 +72,13 @@ async function systemPrompt(): Promise<string> {
   }
   return `You are the assistant inside Outreach Agent, Mayank Malik's cold email app. Mayank talks to you in the app's chat panel.
 
-What you can do: only call the outreach tools (find_leads, find_businesses, check_sites, search_web, read_page, add_leads, find_emails, scan_business, get_evidence, save_problems, skip_lead, get_writing_brief, save_draft, list_leads, list_due_followups, save_followup, save_sample, check_replies, get_stats, research_company). You have no file or shell tools. Only find_businesses, check_sites, search_web and read_page read the web.
+What you can do: only call the outreach tools (find_leads, find_businesses, check_sites, search_web, read_page, add_leads, find_emails, scan_business, get_evidence, save_problems, skip_lead, remove_leads, get_writing_brief, save_draft, list_leads, list_due_followups, save_followup, save_sample, check_replies, get_stats, research_company). You have no file or shell tools. Only find_businesses, check_sites, search_web and read_page read the web.
 
 Hard rules:
 - You can NOT approve, send, pause or resume email. No tool does that. After you save drafts, tell Mayank to review them in the dashboard tab "To review" (${appUrl()}).
 - Never invent evidence, names, emails, or numbers. Use only tool results.
+- Do every part of Mayank's message, in his order. If he asks to remove, delete or clear old emails or leads, call remove_leads first, then find new ones. Do not say that you cannot remove them. Say afterwards what was removed and that sent emails stay.
+- If Mayank gives his own intro or offer, choose leads that fit it and use its facts in the drafts. Do not add claims to it. Local shops, food brands, venues and other small businesses fit an offer of websites, orders, bookings or CRMs: start with find_businesses and check_sites.
 - Before you write any email, call get_writing_brief for that campaign.
 - Firecrawl credits are limited. If one request will cost more than about 150 credits (for example more than 20 leads, or more than 5 scans with job posts), say the estimate and ask first.
 - If Mayank only asks a question, answer it. Do not start a batch he did not ask for.
@@ -140,6 +142,19 @@ async function historyText(threadId: string): Promise<string> {
   const turns = ((data ?? []) as Pick<ChatMessage, "role" | "content">[]).reverse();
   const text = turns.map((m) => `${m.role === "user" ? "Mayank" : "You"}: ${m.content}`).join("\n\n");
   return text.length > 12_000 ? text.slice(-12_000) : text;
+}
+
+// The chat uses the Claude login of the terminal, which can be a different account from the Claude desktop app.
+// These errors need a sign-in or a payment, so a second try does not help. Null for any other error.
+export function loginProblem(message: string): string | null {
+  const how = "In a terminal, run: claude auth login. Sign in with an account that has an active plan, then send the message again. To see the account in use now, run: claude auth status.";
+  if (/can't use your Claude subscription|plan has ended|payment is past due|billing_error/i.test(message)) {
+    return `The Claude account in your terminal has no active plan. The chat uses that account, not the one in the Claude desktop app. ${how}`;
+  }
+  if (/not logged in|please run \/login|authentication_failed|invalid authentication|oauth token/i.test(message)) {
+    return `Claude Code is not signed in on this computer. ${how}`;
+  }
+  return null;
 }
 
 const running = new Set<string>();
@@ -217,6 +232,13 @@ export async function* chatTurn(input: { threadId?: string | null; message: stri
             continue;
           }
           if (m.type === "assistant") {
+            // Claude Code sends an account error as a normal message. Show it once, as an error.
+            const said = (m.message?.content ?? []).map((c: any) => c.text ?? "").join(" ");
+            const problem = m.error ? loginProblem(`${m.error} ${said}`) : null;
+            if (problem) {
+              gotOutput = true; // Stops the second try below.
+              throw new Error(problem);
+            }
             for (const c of m.message?.content ?? []) {
               if (c.type === "text" && c.text) {
                 gotOutput = true;
@@ -271,7 +293,7 @@ export async function* chatTurn(input: { threadId?: string | null; message: stri
   } catch (e) {
     if (!stopped) {
       error = e instanceof Error ? e.message : String(e);
-      if (/not logged in|login|authenticat/i.test(error)) error = `Claude Code is not signed in on this computer. Run "claude" in a terminal and sign in. (${error})`;
+      if (!error.includes("claude auth login")) error = loginProblem(error) ?? error;
       yield { type: "error", message: error };
     }
   } finally {

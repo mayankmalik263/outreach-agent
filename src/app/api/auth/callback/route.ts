@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { appUrl, signInEmail } from "@/lib/gmail";
+import { appUrl, saveGmail, signIn } from "@/lib/gmail";
 import { cookieOptions, createSession, ownerEmail, SESSION_COOKIE } from "@/lib/session";
 
 export async function GET(request: Request) {
@@ -15,11 +15,13 @@ export async function GET(request: Request) {
   if (!code || !expected || url.searchParams.get("state") !== expected) return fail("Sign-in expired. Try again.");
 
   try {
-    const email = await signInEmail(code);
-    if (email !== ownerEmail()) return fail(`${email} is not allowed to use this app.`);
-    const session = createSession(email);
+    const google = await signIn(code);
+    // The owner check comes first: no other account can replace the Gmail connection.
+    if (google.email !== ownerEmail()) return fail(`${google.email} is not allowed to use this app.`);
+    const session = createSession(google.email);
     jar.set(SESSION_COOKIE, session.value, cookieOptions(session.maxAge));
-    return Response.redirect(`${appUrl()}${next}`);
+    const problem = await saveGmail(google);
+    return Response.redirect(problem ? `${appUrl()}/?gmail_error=${encodeURIComponent(problem)}` : `${appUrl()}${next}`);
   } catch (e) {
     return fail(e instanceof Error ? e.message : String(e));
   }

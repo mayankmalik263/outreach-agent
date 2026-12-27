@@ -6,31 +6,28 @@ import { env } from "./env";
 // (for the reply check), but NOT the text of any email.
 export const SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
 export const METADATA_SCOPE = "https://www.googleapis.com/auth/gmail.metadata";
-const GMAIL_SCOPES = ["openid", "email", SEND_SCOPE, METADATA_SCOPE];
-// Owner sign-in only needs the email address.
-const SIGNIN_SCOPES = ["openid", "email"];
+// One Google step signs the owner in and connects their Gmail.
+const SCOPES = ["openid", "email", SEND_SCOPE, METADATA_SCOPE];
 
 export function appUrl(): string {
   return env("APP_URL").replace(/\/$/, "");
 }
 
-const gmailRedirect = () => `${appUrl()}/api/google/callback`;
 const signinRedirect = () => `${appUrl()}/api/auth/callback`;
 
-function authUrl(scopes: string[], redirectUri: string, state: string, offline: boolean): string {
+export function signInUrl(state: string): string {
   const params = new URLSearchParams({
     client_id: env("GOOGLE_CLIENT_ID"),
-    redirect_uri: redirectUri,
+    redirect_uri: signinRedirect(),
     response_type: "code",
-    scope: scopes.join(" "),
+    scope: SCOPES.join(" "),
     state,
-    ...(offline ? { access_type: "offline", prompt: "consent" } : { prompt: "select_account" }),
+    // Google gives the long-term key for Gmail (refresh token) only with these two settings.
+    access_type: "offline",
+    prompt: "select_account consent",
   });
   return `https://accounts.google.com/o/oauth2/v2/auth?${params}`;
 }
-
-export const googleAuthUrl = (state: string) => authUrl(GMAIL_SCOPES, gmailRedirect(), state, true);
-export const signInUrl = (state: string) => authUrl(SIGNIN_SCOPES, signinRedirect(), state, false);
 
 async function userEmail(accessToken: string): Promise<string> {
   const info = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
@@ -40,10 +37,18 @@ async function userEmail(accessToken: string): Promise<string> {
   return String(info.email).toLowerCase();
 }
 
-// Owner sign-in: returns the verified Google email of the person who signed in.
-export async function signInEmail(code: string): Promise<string> {
+export type SignIn = { email: string; refreshToken: string | null; scopes: string };
+
+export async function signIn(code: string): Promise<SignIn> {
   const tokens = await tokenRequest({ code, grant_type: "authorization_code", redirect_uri: signinRedirect() });
-  return userEmail(tokens.access_token);
+  return { email: await userEmail(tokens.access_token), refreshToken: tokens.refresh_token ?? null, scopes: String(tokens.scope ?? "") };
+}
+
+// Google ended the connection: 7 days in Testing mode, a password change, or access removed by the owner.
+export class GmailExpired extends Error {
+  constructor() {
+    super("Google ended the Gmail connection. Click Connect Gmail again in the dashboard.");
+  }
 }
 
 async function tokenRequest(body: Record<string, string>): Promise<any> {
@@ -57,32 +62,43 @@ async function tokenRequest(body: Record<string, string>): Promise<any> {
     }),
   });
   const json = await res.json();
+  if (json.error === "invalid_grant" && body.grant_type === "refresh_token") throw new GmailExpired();
   if (!res.ok) throw new Error(`Google token error: ${json.error_description ?? json.error}`);
   return json;
 }
 
-// Called by the OAuth callback. Saves the refresh token and the account email.
-export async function connectGmail(code: string): Promise<string> {
-  const tokens = await tokenRequest({
-    code,
-    grant_type: "authorization_code",
-    redirect_uri: gmailRedirect(),
-  });
-  if (!tokens.refresh_token) {
-    throw new Error("Google did not return a refresh token. Remove the app at myaccount.google.com/permissions and connect again.");
-  }
-  const email = await userEmail(tokens.access_token);
+const EXPIRED_KEY = "gmail_expired_at";
+
+// Called after the owner check. Returns a problem to show, or null when Gmail is connected.
+export async function saveGmail(s: SignIn): Promise<string | null> {
+  // On the Google page, the user can leave out the Gmail permission.
+  if (!s.scopes.includes(SEND_SCOPE)) return "You are signed in, but the app cannot send. Connect again and tick the Gmail boxes on the Google page.";
+  if (!s.refreshToken) return "Google did not return a long-term key. Remove the app at myaccount.google.com/permissions and connect again.";
   const { error } = await db()
     .from("gmail_accounts")
-    .upsert({
-      id: 1,
-      email,
-      refresh_token: tokens.refresh_token,
-      scopes: typeof tokens.scope === "string" ? tokens.scope : null,
-      updated_at: new Date().toISOString(),
-    });
-  if (error) throw new Error(`Could not save the Gmail account: ${error.message}`);
-  return email;
+    .upsert({ id: 1, email: s.email, refresh_token: s.refreshToken, scopes: s.scopes, updated_at: new Date().toISOString() });
+  if (error) return `Could not save the Gmail account: ${error.message}`;
+  const cleared = await db().from("app_state").delete().eq("key", EXPIRED_KEY);
+  return cleared.error ? `Could not save the Gmail state: ${cleared.error.message}` : null;
+}
+
+export async function gmailExpired(): Promise<boolean> {
+  const { data } = await db().from("app_state").select("value").eq("key", EXPIRED_KEY).maybeSingle();
+  return Boolean(data);
+}
+
+// The queue calls this before it takes an email, so an ended connection does not turn approved emails into failed ones.
+export async function gmailReady(): Promise<boolean> {
+  const account = await connectedGmail();
+  if (!account) return false;
+  try {
+    await accessToken(account);
+    return true;
+  } catch (e) {
+    if (!(e instanceof GmailExpired)) throw e;
+    await db().from("app_state").upsert({ key: EXPIRED_KEY, value: new Date().toISOString() });
+    return false;
+  }
 }
 
 export type GmailAccount = { email: string; refresh_token: string; scopes: string | null };

@@ -2,11 +2,11 @@
 // It uses a fake database and a fake Gmail. It never reads .env.local and never sends an email.
 // Run: npx tsx scripts/test-sending.mts
 /* eslint-disable @typescript-eslint/no-explicit-any -- test rows are plain objects. */
-import { FAKE_URL, installFakes, type Tables } from "./lib/fake-db";
+import { FAKE_URL, google, installFakes, type Tables } from "./lib/fake-db";
 
 Object.assign(process.env, {
   SUPABASE_URL: FAKE_URL, SUPABASE_SERVICE_ROLE_KEY: "fake", GOOGLE_CLIENT_ID: "fake", GOOGLE_CLIENT_SECRET: "fake",
-  APP_TZ: "Asia/Kolkata", DAILY_CAP: "10", SENDER_NAME: "Test", DO_NOT_CONTACT: "", RAMP_START: "", SEND_WINDOW: "",
+  APP_TZ: "Asia/Kolkata", DAILY_CAP: "10", SENDER_NAME: "Test", APP_URL: "http://localhost:3001", DO_NOT_CONTACT: "", RAMP_START: "", SEND_WINDOW: "",
 });
 const { recipientZone, windowOpen, nextOpen } = await import("../src/lib/window");
 const { gateText, parseBlocklist, blockedBy } = await import("../src/lib/gate");
@@ -14,6 +14,8 @@ const { siteSignals, staleSitemap, publishedEmails, emailOfPerson } = await impo
 const { isPublicIp } = await import("../src/lib/sitecheck");
 const { parseBusinesses } = await import("../src/lib/businesses");
 const { dailyCap } = await import("../src/lib/env");
+const { removeLeads, restoreLeads } = await import("../src/lib/removed");
+const { gmailExpired, saveGmail, signIn, signInUrl } = await import("../src/lib/gmail");
 const { pauseReason, processQueue, queueStatus, setPaused } = await import("../src/lib/sender");
 
 let failed = 0;
@@ -157,6 +159,42 @@ function setup(leads: any[], followups: any[] = []) {
   await processQueue();
   check("the daily cap stops the queue", outbox.length, 0);
   process.env.DAILY_CAP = "10";
+}
+// ---- One Google step: sign-in and Gmail
+{
+  const { t, outbox } = setup([lead("wait")]);
+  google.expired = true;
+  await processQueue();
+  check("an ended connection keeps the email approved", [t.leads[0].status, outbox.length, await gmailExpired()], ["approved", 0, true]);
+  google.expired = false;
+  const u = new URL(signInUrl("s1"));
+  check("sign-in asks for Gmail too", [/gmail\.send/.test(u.searchParams.get("scope")!), u.searchParams.get("access_type"), u.searchParams.get("redirect_uri")], [true, "offline", "http://localhost:3001/api/auth/callback"]);
+  check("sign-in saves the Gmail connection", [await saveGmail(await signIn("code")), t.gmail_accounts[0].refresh_token, await gmailExpired()], [null, "new-key", false]);
+  await processQueue();
+  check("the waiting email goes after the new connection", [t.leads[0].status, outbox.length], ["sent", 1]);
+  const all = google.scope;
+  google.scope = "openid email";
+  check("sign-in without the Gmail boxes keeps the old connection", [/tick the Gmail boxes/.test((await saveGmail(await signIn("code"))) ?? ""), t.gmail_accounts[0].refresh_token], [true, "new-key"]);
+  google.scope = all;
+}
+
+// ---- Remove old emails
+{
+  const { t, outbox } = setup(
+    [
+      lead("draft", { status: "drafted" }), lead("appr"), lead("skip", { status: "skipped", error: "Too large." }), lead("fail", { status: "failed", error: "Token expired" }),
+      lead("sent", { status: "sent", sent_at: ago(99) }), lead("bounce", { status: "failed", error: "Bounced: x", sent_at: ago(99) }), lead("dnc", { status: "do_not_contact" }),
+      lead("other", { status: "drafted", campaign_id: "c2" }),
+    ],
+    [{ id: "f1", lead_id: "sent", body: "x", status: "drafted", updated_at: ago(1) }, { id: "f2", lead_id: "other", body: "x", status: "drafted", updated_at: ago(1) }],
+  );
+  check("remove counts", await removeLeads({ campaignId: "c1" }), { removed: 4, approved_cancelled: 1, followups_cancelled: 1 });
+  const status = () => t.leads.map((l) => l.status);
+  check("sent, bounced, do-not-contact and other campaigns stay", status(), ["skipped", "skipped", "skipped", "skipped", "sent", "failed", "do_not_contact", "drafted"]);
+  await processQueue();
+  check("a removed approved email is not sent", outbox.length, 0);
+  check("a second remove changes nothing", (await removeLeads({ campaignId: "c1" })).removed, 0);
+  check("put back", [(await restoreLeads()).restored, status().slice(0, 4), t.leads[2].error, t.leads[3].error], [4, ["drafted", "drafted", "skipped", "failed"], "Too large.", "Token expired"]);
 }
 {
   // Wednesday 07:00 UTC: 11:00 in Dubai (open), 07:00 in Leeds (closed).

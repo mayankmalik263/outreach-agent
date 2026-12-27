@@ -116,7 +116,7 @@ flowchart LR
         OA["OAuth 2.1 server<br/>/api/oauth/*"]
         D[Dashboard<br/>+ /api/leads]
         Q["/api/queue/tick"]
-        T[mcp-tools.ts<br/>20 tools]
+        T[mcp-tools.ts<br/>21 tools]
     end
 
     subgraph Data
@@ -220,6 +220,7 @@ stateDiagram-v2
 | `save_draft` | Saves the subject and body for your review, after the style checks. | free |
 | `find_businesses` | Finds local businesses of one kind around a place on OpenStreetMap (18 kinds). Returns companies, not people. | free |
 | `check_sites` | Reads the home page and sitemap of up to 20 websites: tools in use, ads tags, old copyright year, printed emails. | free |
+| `remove_leads` | Clears old unsent emails and leads from the lists. Nothing is deleted: the dashboard can put them back. | free |
 | `list_leads` | Lists leads with the chosen problem, your notes ("wrong problem"), today's count, the cap, and the queue. | free |
 | `list_due_followups` | Sent leads with no reply after N working days. | free |
 | `save_followup` | Saves one follow-up draft for the same thread. | free |
@@ -268,8 +269,7 @@ outreach-agent/
     │       ├── mcp/            # Remote MCP endpoint (Bearer token)
     │       ├── oauth/          # register · token · authorize
     │       ├── well-known/     # OAuth discovery (served at /.well-known/*)
-    │       ├── auth/           # owner sign-in, callback, sign-out
-    │       ├── google/         # connect Gmail
+    │       ├── auth/           # owner sign-in + Gmail connection, callback, sign-out
     │       ├── queue/tick/     # sends at most one approved email
     │       ├── leads/[id]/     # detail, edit, approve, skip, wrong problem
     │       ├── followups/[id]/ # edit, approve, cancel a follow-up
@@ -278,7 +278,7 @@ outreach-agent/
     │       ├── chat/           # chat turn (NDJSON stream), list, open, delete
     │       └── state/          # dashboard data
     └── lib/
-        ├── mcp-tools.ts        # The 20 tools (shared by both MCP transports)
+        ├── mcp-tools.ts        # The 21 tools (shared by both MCP transports)
         ├── leads.ts            # Search, email waterfall, research
         ├── webleads.ts         # Web lead search (local only)
         ├── scan.ts             # Evidence: pages, fingerprints, jobs, reviews
@@ -292,6 +292,7 @@ outreach-agent/
         ├── sender.ts           # Queue, daily cap, pause, bounce stop, follow-ups, reply check
         ├── window.ts           # Send window in the recipient's time zone
         ├── gate.ts             # Last check before an email leaves, do-not-contact list
+        ├── removed.ts          # Remove old leads from the lists, and put them back
         ├── signals.ts          # Free facts from page HTML, published emails
         ├── sitecheck.ts        # Plain reader for public websites
         ├── businesses.ts       # Free business search (OpenStreetMap)
@@ -363,7 +364,6 @@ Then check files 1 to 3 with `npx tsx scripts/check-db.mts`. Open `/chat` to che
 3. **Data Access:** add the scopes `https://www.googleapis.com/auth/gmail.send` and `https://www.googleapis.com/auth/gmail.metadata`.
 4. **Clients → your Web client → Authorized redirect URIs:** add
    - `http://localhost:3001/api/auth/callback`
-   - `http://localhost:3001/api/google/callback`
 
 > In **Testing** mode, Google ends the Gmail connection after 7 days. For long-term use, click **Publish app** on the Audience page. Google then shows an "unverified app" warning, which is fine for a personal tool.
 
@@ -373,7 +373,7 @@ Then check files 1 to 3 with `npx tsx scripts/check-db.mts`. Open `/chat` to che
 npm run dev
 ```
 
-Open http://localhost:3001, sign in with Google, and click **Connect Gmail**. While the dashboard is open, it also moves the send queue. If you connected Gmail before the reply check existed, click **Reconnect Gmail for the reply check** once.
+Open http://localhost:3001, and click **Continue with Google**. This one step signs you in and connects your Gmail. Tick the Gmail boxes on the Google page. While the dashboard is open, it also moves the send queue. If Google ends the connection, approved emails wait. Click **Connect Gmail again**.
 
 **Optional, local only: Scrapling.** It reads most site pages for free and gets past sites that block Firecrawl.
 
@@ -393,7 +393,7 @@ Set `SCRAPLING_DISABLED=1` to turn it off, or `SCRAPLING_BIN` to point at the CL
 1. Import this repository in **Vercel**.
 2. Add every variable from `.env.local` under **Settings → Environment Variables**. Set `APP_URL` to your production URL, for example `https://outreach-agent.vercel.app`.
 3. Deploy.
-4. In Google Cloud, add the production redirect URIs: `<APP_URL>/api/auth/callback` and `<APP_URL>/api/google/callback`.
+4. In Google Cloud, add the production redirect URI: `<APP_URL>/api/auth/callback`.
 5. Open the app, sign in, and connect Gmail.
 6. Start the queue timer: in `supabase/cron.sql`, replace `YOUR_APP_URL` and `YOUR_CRON_SECRET`, then run it in the Supabase SQL Editor.
 
@@ -421,7 +421,7 @@ Open **http://localhost:3001/chat** (or click **Chat** in the top bar). Write wh
 
 How it works:
 - `/api/chat` runs one Claude Code turn with the **Claude Agent SDK**, on this computer, with your own Claude login. The app has no API key.
-- Claude gets **only** the 20 outreach tools (an in-process MCP server). Built-in tools are off: no files, no shell, no web. Two outreach tools, `search_web` and `read_page`, read public web pages. User settings and plugins are not loaded.
+- Claude gets **only** the 21 outreach tools (an in-process MCP server). Built-in tools are off: no files, no shell, no web. Two outreach tools, `search_web` and `read_page`, read public web pages. User settings and plugins are not loaded.
 - The answer streams to the browser as NDJSON. **Stop** ends the run.
 - Threads and messages are in `chat_threads` and `chat_messages` (migration 004).
 - On Vercel the chat is off (there is no Claude Code login there). Use the connector or run the app locally.

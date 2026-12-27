@@ -1,20 +1,23 @@
 import { db } from "@/lib/db";
 import { dailyCap } from "@/lib/env";
-import { canReadMetadata, connectedGmail } from "@/lib/gmail";
+import { canReadMetadata, connectedGmail, gmailExpired } from "@/lib/gmail";
+import { isRemoved } from "@/lib/removed";
 import { queueStatus, sentToday } from "@/lib/sender";
 import { replyStats } from "@/lib/stats";
 
 export async function GET() {
   try {
-    const [{ data: leads, error }, { data: campaigns }, gmail, sent, queue] = await Promise.all([
-      db().from("leads").select("*").order("updated_at", { ascending: false }).limit(500),
+    const [{ data: leads, error }, { data: campaigns }, gmail, sent, queue, expired] = await Promise.all([
+      db().from("leads").select("*").order("updated_at", { ascending: false }).limit(1000),
       db().from("campaigns").select("id, name"),
       connectedGmail(),
       sentToday(),
       queueStatus(),
+      gmailExpired(),
     ]);
     if (error) throw new Error(error.message);
-    const problemIds = (leads ?? []).map((l) => l.problem_id).filter(Boolean);
+    const shown = (leads ?? []).filter((l) => !isRemoved(l));
+    const problemIds = shown.map((l) => l.problem_id).filter(Boolean);
     // These tables come from migration 003. Without it, the dashboard still works.
     const [problems, followups, samples, stats] = await Promise.all([
       problemIds.length
@@ -25,13 +28,15 @@ export async function GET() {
       replyStats().catch(() => null),
     ]);
     return Response.json({
-      leads,
+      leads: shown,
+      removedCount: (leads ?? []).length - shown.length,
       campaigns,
       problems: problems.data ?? [],
       followups: followups.data ?? [],
       samples: samples.data ?? [],
       stats,
       gmail: gmail ? gmail.email : null,
+      gmailExpired: expired,
       gmailCanRead: canReadMetadata(gmail),
       sentToday: sent,
       dailyCap: dailyCap(),

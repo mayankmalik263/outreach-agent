@@ -20,6 +20,7 @@ const LABEL: Record<string, [running: string, done: string]> = {
   get_evidence: ["Opening the evidence pack", "Opened the evidence pack"],
   save_problems: ["Saving problem cards", "Saved problem cards"],
   skip_lead: ["Skipping the lead", "Skipped the lead"],
+  remove_leads: ["Removing old emails", "Removed old emails"],
   save_draft: ["Saving the draft", "Saved a draft"],
   list_leads: ["Loading leads", "Loaded leads"],
   list_due_followups: ["Finding due follow-ups", "Found due follow-ups"],
@@ -222,6 +223,12 @@ function Body({ tool }: { tool: ChatTool }) {
           {r?.note && <span className="block text-xs text-muted">{r.note}</span>}
         </p>
       );
+    case "remove_leads":
+      return (
+        <p className="text-sm">
+          Removed {r?.removed ?? 0} leads ({r?.approved_cancelled ?? 0} were approved) and {r?.followups_cancelled ?? 0} follow-ups. Sent emails stay. To undo it, open Skipped / failed in Review.
+        </p>
+      );
     case "skip_lead":
       return <p className="text-sm text-muted">Reason: {input.reason}</p>;
     case "check_replies":
@@ -267,7 +274,7 @@ function inputLine(tool: ChatTool): string | null {
 }
 
 // Cards that are useful at a glance start open. Long text (brief, evidence) starts closed.
-const OPEN_BY_DEFAULT = new Set(["find_leads", "find_businesses", "check_sites", "search_web", "add_leads", "find_emails", "list_leads", "save_problems", "save_draft", "save_followup", "save_sample", "check_replies", "get_stats", "list_due_followups", "skip_lead"]);
+const OPEN_BY_DEFAULT = new Set(["find_leads", "find_businesses", "check_sites", "search_web", "add_leads", "find_emails", "list_leads", "save_problems", "save_draft", "save_followup", "save_sample", "check_replies", "get_stats", "list_due_followups", "skip_lead", "remove_leads"]);
 
 export function ToolCard({ tool, step }: { tool: ChatTool; step: number }) {
   const running = tool.ok === undefined;

@@ -1,7 +1,7 @@
 import { campaignName, db, getLead, type Followup, type Lead } from "./db";
 import { dailyCap } from "./env";
 import { blockedBy, gateText, loadBlocklist, type Blocklist } from "./gate";
-import { canReadMetadata, connectedGmail, sendEmail, threadMessages } from "./gmail";
+import { canReadMetadata, gmailReady, connectedGmail, sendEmail, threadMessages } from "./gmail";
 import { isSales } from "./style";
 import { appTimeZone, nextOpen, recipientZone, windowOpen } from "./window";
 
@@ -241,6 +241,8 @@ export async function processQueue(): Promise<{ sent: Lead | null; failed: Lead 
   const lead = await nextLead(blocklist);
   const followup = lead ? null : await nextFollowup(blocklist);
   if (!lead && !followup) return nothing;
+  // Without a working connection, approved emails stay approved and go out after the owner connects again.
+  if (!(await gmailReady())) return nothing;
   if (!(await claimSlot())) return nothing;
   if (lead) return (await claimRow("leads", lead.id, lead.updated_at)) ? sendFirst(lead) : nothing;
   return (await claimRow("followups", followup!.id, followup!.updated_at)) ? sendFollowup(followup!) : nothing;

@@ -68,6 +68,8 @@ type State = {
   stats: Stats | null;
   gmail: string | null;
   gmailCanRead: boolean;
+  gmailExpired: boolean;
+  removedCount: number;
   sentToday: number;
   dailyCap: number;
   ownerName?: string | null;
@@ -208,6 +210,16 @@ export default function Dashboard() {
     }
   }
 
+  async function restoreRemoved() {
+    try {
+      const r = await send("/api/removed", "POST");
+      setNotice(`${r.restored} put back. Emails that were approved are drafts again.`);
+      load();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   async function setPaused(paused: boolean) {
     try {
       await send("/api/sending", "POST", { paused });
@@ -253,23 +265,24 @@ export default function Dashboard() {
         </div>
         <p className="text-lg font-medium sm:mx-auto">Today&apos;s review · {today}</p>
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted">
-          {state.gmail ? (
+          {state.gmail && !state.gmailExpired ? (
             <>
               Sends from
               <span className="inline-flex items-center gap-1.5 rounded-full bg-card px-3 py-1.5 text-ink">
                 <span aria-hidden="true" className="h-2 w-2 rounded-full bg-ok" />
                 {state.gmail}
               </span>
+              <a href="/api/auth/login" className={state.gmailCanRead ? btnQuiet : btnDanger} title="Opens Google once. The app can send and can see who wrote each message in a thread, never the text.">
+                {state.gmailCanRead ? "Connect again" : "Connect again for the reply check"}
+              </a>
             </>
           ) : (
-            <a href="/api/google/connect" className={btnPrimary}>
-              Connect Gmail
-            </a>
-          )}
-          {state.gmail && !state.gmailCanRead && (
-            <a href="/api/google/connect" className={btnDanger} title="Adds the gmail.metadata permission: the app can see who wrote each message in a thread, never the text.">
-              Reconnect Gmail for the reply check
-            </a>
+            <>
+              {state.gmailExpired && <span className="text-warn">Google ended the Gmail connection. Approved emails wait.</span>}
+              <a href="/api/auth/login" className={btnPrimary}>
+                {state.gmailExpired ? "Connect Gmail again" : "Connect Gmail"}
+              </a>
+            </>
           )}
         </div>
       </div>
@@ -424,6 +437,14 @@ export default function Dashboard() {
           </div>
 
           <section className="mt-5 space-y-5">
+            {tab === "other" && state.removedCount > 0 && (
+              <p className="px-2 text-sm text-muted">
+                {state.removedCount} removed lead{state.removedCount === 1 ? " is" : "s are"} hidden.
+                <button onClick={() => void restoreRemoved()} className={btnQuiet}>
+                  Put them back
+                </button>
+              </p>
+            )}
             {tab === "stats" ? (
               <StatsView stats={state.stats} />
             ) : tab === "followups" ? (

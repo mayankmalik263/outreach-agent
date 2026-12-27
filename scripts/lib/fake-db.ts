@@ -2,6 +2,8 @@
 // It supports only the filters that this app uses. Any other request throws, so a test can never reach a real service.
 /* eslint-disable @typescript-eslint/no-explicit-any -- test rows are plain objects. */
 export type Tables = Record<string, any[]>;
+// Tests change these to play an ended Gmail connection or a Google sign-in.
+export const google = { expired: false, email: "me@test.com", scope: "openid email https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.metadata" };
 export const FAKE_URL = "http://fake-supabase.test";
 
 const same = (a: any, b: string) => String(a) === b || (typeof a === "string" && !Number.isNaN(Date.parse(b)) && Date.parse(a) === Date.parse(b));
@@ -36,7 +38,7 @@ export function fakeRest(t: Tables, url: URL, method: string, headers: Headers, 
   if (method === "DELETE") t[name] = table.filter((r) => !rows.includes(r));
   if (method === "POST") {
     rows = (Array.isArray(body) ? body : [body]).map((r) => {
-      const old = table.find((x) => (r.key ? x.key === r.key : false));
+      const old = table.find((x) => (r.key ? x.key === r.key : r.id !== undefined && x.id === r.id));
       if (old) return Object.assign(old, r);
       const made = { id: crypto.randomUUID(), ...r };
       table.push(made);
@@ -64,7 +66,11 @@ export function installFakes(t: Tables): Array<{ raw: string; threadId?: string 
     const url = new URL(typeof input === "string" ? input : input.url ?? String(input));
     const method = (init.method ?? "GET").toUpperCase();
     if (url.origin === FAKE_URL) return fakeRest(t, url, method, new Headers(init.headers), init.body ? JSON.parse(init.body) : null);
-    if (url.host === "oauth2.googleapis.com") return Response.json({ access_token: "fake" });
+    if (url.host === "oauth2.googleapis.com") {
+      if (new URLSearchParams(init.body).get("grant_type") === "authorization_code") return Response.json({ access_token: "fake", refresh_token: "new-key", scope: google.scope });
+      return google.expired ? Response.json({ error: "invalid_grant", error_description: "Token has been expired or revoked." }, { status: 400 }) : Response.json({ access_token: "fake" });
+    }
+    if (url.host === "openidconnect.googleapis.com") return Response.json({ email: google.email, email_verified: true });
     if (url.host === "gmail.googleapis.com" && url.pathname.endsWith("/messages/send")) {
       const m = JSON.parse(init.body);
       outbox.push({ raw: Buffer.from(m.raw, "base64url").toString("utf8"), threadId: m.threadId });
