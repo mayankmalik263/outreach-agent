@@ -2,8 +2,8 @@
 // Everything about one lead: evidence, email, notes and history.
 import { useState } from "react";
 import { stageOf } from "@/lib/stages";
-import { Evidence, Pill, useDetail } from "./parts";
-import { nameOf, type Detail, type DeskProps, type Lead } from "./types";
+import { Evidence, Pill, SendNow, useDetail } from "./parts";
+import { leadItem, nameOf, type Detail, type DeskProps, type Lead } from "./types";
 
 function Field({ label, value, rows, onSave }: { label: string; value: string; rows?: number; onSave: (v: string) => Promise<boolean> }) {
   const [text, setText] = useState<string | null>(null);
@@ -31,7 +31,7 @@ function history(d: Detail): { at: string; text: string }[] {
   return out.sort((a, b) => b.at.localeCompare(a.at));
 }
 
-export function LeadPanel({ lead, state, act, open, say, review }: DeskProps & { lead: Lead; review: (id: string) => void }) {
+export function LeadPanel({ lead, state, act, open, say, sending, review }: DeskProps & { lead: Lead; review: (id: string) => void }) {
   const detail = useDetail(lead, state.activity[0]?.id);
   const card = state.problems.find((p) => p.id === lead.problem_id);
   const save = (field: "company" | "my_notes") => (value: string) => act({ do: "edit", id: lead.id, field, value });
@@ -57,6 +57,7 @@ export function LeadPanel({ lead, state, act, open, say, review }: DeskProps & {
         <h3>Email</h3>
         <p>{lead.email ?? "No email yet"}</p>
         {lead.status === "drafted" && <button className="go" onClick={() => review(lead.id)}>Review this draft</button>}
+        {lead.status === "approved" && <SendNow className="go" items={[leadItem(lead)]} label="Send now" state={state} act={act} sending={sending} />}
         {["new", "no_email"].includes(lead.status) && <button onClick={() => say("Find the email address of this lead.", [lead.id])}>Find the address</button>}
         {lead.status === "ready" && <button onClick={() => say("Check this business and write an email to it.", [lead.id])}>Write an email</button>}
         <h3>Your notes</h3>

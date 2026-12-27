@@ -207,7 +207,7 @@
   dialog::backdrop { background: rgb(0 0 0 / 0.45); }
   dialog form { display: grid; gap: 12px; }
   menu { display: flex; gap: 8px; }
-  .toast { position: fixed; left: 50%; bottom: 232px; translate: -50% 0; z-index: 9; display: flex; align-items: center; gap: 8px; max-width: min(640px, 90vw); padding: 8px 10px 8px 16px; border-radius: 20px; background: var(--ink); color: #fff; opacity: 0; pointer-events: none; transition: opacity 0.2s; }
+  .toast { position: fixed; left: 288px; bottom: 26px; z-index: 9; display: flex; align-items: center; gap: 8px; max-width: calc(60vw - 270px); padding: 8px 10px 8px 16px; border-radius: 20px; background: var(--ink); color: #fff; opacity: 0; pointer-events: none; transition: opacity 0.2s; }
   .toast.on { opacity: 1; pointer-events: auto; }
   .toast.bad { background: var(--warn); }
   .toast button { min-height: 28px; padding: 0 10px; border-color: rgb(255 255 255 / 0.5); background: none; color: #fff; }

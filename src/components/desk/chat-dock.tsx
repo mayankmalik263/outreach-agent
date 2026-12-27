@@ -33,6 +33,7 @@ function Meta({ meta }: { meta?: ChatMessage["meta"] }) {
   return (
     <>
       {meta.error && <p className="mt-2 rounded-[14px] bg-peach px-4 py-2.5 text-sm text-warn">{meta.error}</p>}
+      {meta.counts && <p className="mt-2 text-xs font-semibold">Counted by the app: {meta.counts.review} in Review, {meta.counts.approved} approved and not sent, {meta.counts.sentToday} of {meta.counts.cap} sent today</p>}
       {bits.length > 0 && <p className="mt-2 text-xs text-muted">{bits.join(" · ")}</p>}
     </>
   );

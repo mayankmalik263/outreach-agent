@@ -2,12 +2,12 @@
 // Review: one draft at a time. Keys: A approve, S skip, E edit, R ask for a rewrite.
 import { useEffect, useRef, useState } from "react";
 import { MarkedText } from "@/components/notebook";
-import { Dialog, Evidence, useDetail } from "./parts";
-import { nameOf, plural, type DeskProps } from "./types";
+import { Dialog, Evidence, SendNow, useDetail } from "./parts";
+import { leadItem, nameOf, plural, type DeskProps } from "./types";
 
 type Edit = { id: string; seen: string; subject: string; body: string };
 
-export function Review({ state, act, say, ask, current, setCurrent }: DeskProps & { current: string | null; setCurrent: (id: string | null) => void }) {
+export function Review({ state, act, say, ask, sending, current, setCurrent }: DeskProps & { current: string | null; setCurrent: (id: string | null) => void }) {
   const drafts = state.leads.filter((l) => l.status === "drafted");
   const lead = drafts.find((l) => l.id === current) ?? drafts[0] ?? null;
   const card = state.problems.find((p) => p.id === lead?.problem_id);
@@ -72,6 +72,7 @@ export function Review({ state, act, say, ask, current, setCurrent }: DeskProps 
         <h1>Review</h1>
         <span>{plural(drafts.length, "draft")} left</span>
         <span className="gap" />
+        <SendNow items={edit ? [] : drafts.map(leadItem)} label={`Send all ${drafts.length} now`} state={state} act={act} sending={sending} />
         <button onClick={() => setAll(true)} disabled={Boolean(edit)}>Approve all {drafts.length}</button>
       </div>
       <div className="rev">
@@ -109,7 +110,8 @@ export function Review({ state, act, say, ask, current, setCurrent }: DeskProps 
               </>
             ) : (
               <>
-                <button className="go" disabled={busy} onClick={run.approve}>Approve <kbd>A</kbd></button>
+                <SendNow className="go" items={[leadItem(lead)]} label="Send now" state={state} act={act} sending={sending || busy} />
+                <button disabled={busy} onClick={run.approve} title="It goes out in office hours">Approve for later <kbd>A</kbd></button>
                 <button disabled={busy} onClick={run.edit}>Edit <kbd>E</kbd></button>
                 <button disabled={busy} onClick={run.skip}>Skip <kbd>S</kbd></button>
                 <button disabled={busy} onClick={run.rewrite}>Ask for a rewrite <kbd>R</kbd></button>

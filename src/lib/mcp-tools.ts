@@ -5,10 +5,10 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { track } from "./activity";
 import { campaignId, campaignName, db, getLead, LOCKED, updateLead, type Lead, type Problem } from "./db";
-import { dailyCap } from "./env";
 import { findEmail, normalizeDomain, researchCompany, saveLeads, searchPeople } from "./leads";
 import { writingBrief } from "./brief";
-import { checkReplies, queueStatus, sentToday } from "./sender";
+import { checkReplies, queueStatus } from "./sender";
+import { countsForClaude, deskCounts } from "./counts";
 import { evidencePack, fingerprints, loadSources, scanBusiness } from "./scan";
 import { checkSite } from "./sitecheck";
 import { BUSINESS_TAGS, findBusinesses, type BusinessKind } from "./businesses";
@@ -367,7 +367,7 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
     {
       title: "List leads",
       description:
-        "List leads by campaign and status, with the chosen problem and any note from Mayank (for example 'wrong problem'). Also returns today's send count, the daily cap, and how many approved emails wait in the send queue.",
+        "List leads by campaign and status, with the chosen problem and any note from Mayank (for example 'wrong problem'). `counts` has the exact numbers that Mayank sees on his screen, for all campaigns: use only these numbers and never count the list yourself. `matching` is the number of leads for your filter; the list can be shorter. For the drafts in Review, call it with status drafted and no campaign.",
       inputSchema: {
         campaign: campaignEnum.optional(),
         status: statusEnum.optional(),
@@ -383,16 +383,20 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
         const { data, error } = await q;
         if (error) throw new Error(error.message);
         // Leads that Mayank removed stay out of the list.
-        const leads = (data as Lead[]).filter((l) => !isRemoved(l)).slice(0, limit);
+        const all = (data as Lead[]).filter((l) => !isRemoved(l));
+        const leads = all.slice(0, limit);
         const ids = leads.map((l) => l.problem_id).filter(Boolean) as string[];
         const { data: problems } = ids.length
           ? await db().from("lead_problems").select("id, task, confidence, category").in("id", ids)
           : { data: [] };
         const byId = new Map((problems ?? []).map((p) => [p.id as string, p as Problem]));
-        const queue = await queueStatus();
+        const [queue, counts] = await Promise.all([queueStatus(), deskCounts()]);
         return {
-          sent_today: await sentToday(),
-          daily_cap: dailyCap(),
+          counts: countsForClaude(counts),
+          matching: all.length,
+          listed: leads.length,
+          sent_today: counts.sentToday,
+          daily_cap: counts.cap,
           queue_waiting: queue.waiting,
           queue_outside_send_window: queue.outsideWindow,
           sending_stopped: queue.paused ?? undefined,

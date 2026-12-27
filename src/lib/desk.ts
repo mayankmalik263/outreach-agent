@@ -8,11 +8,12 @@ import { normalizeDomain } from "./leads";
 import { buildPlan, dayStart, planDays } from "./plan";
 import { rejectChosenProblem } from "./problems";
 import { removeLeads, restoreLeads } from "./removed";
-import { sentToday } from "./sender";
+import { queueStatus, sendNow, sentToday } from "./sender";
 import { DEAL_VALUE, movesFor, STAGES, stageOf, type Stage } from "./stages";
 import { isSales } from "./style";
 import { fillTemplate } from "./template";
 import { record } from "./tracker";
+import { appTimeZone } from "./window";
 
 const id = z.string().uuid();
 const ids = z.array(id).min(1).max(500);
@@ -23,6 +24,7 @@ export const DeskAction = z.discriminatedUnion("do", [
   z.object({ do: z.literal("edit"), id, field: z.enum(["company", "full_name", "location", "email", "tags", "my_notes"]), value: z.string().max(4000) }),
   z.object({ do: z.literal("stage"), id, to: z.enum(STAGES) }),
   z.object({ do: z.literal("approve"), items: z.array(z.object({ id, seen })).min(1).max(200) }),
+  z.object({ do: z.literal("send_now"), items: z.array(z.object({ kind: z.enum(["lead", "followup"]), id, seen })).min(1).max(200) }),
   z.object({ do: z.literal("save_email"), id, seen, subject: line(120).min(3), body: z.string().trim().min(20).max(3000) }),
   z.object({ do: z.literal("skip"), ids }),
   z.object({ do: z.literal("remove"), ids }),
@@ -87,6 +89,14 @@ async function stopFollowups(leadId: string) {
     const { data: hit } = await db().from("followups").update({ status: "cancelled", updated_at: now() }).eq("id", f.id).eq("status", f.status).select("id");
     if (hit?.length) record({ table: "followups", id: f.id, before: { status: f.status }, after: { status: "cancelled" } });
   }
+}
+
+// Approved emails wait outside office hours. Say so at once, so nobody waits for an email that does not leave.
+async function whenItGoes(): Promise<string> {
+  const q = await queueStatus();
+  if (!q.outsideWindow || !q.windowOpensAt) return "";
+  const at = new Date(q.windowOpensAt).toLocaleString("en-GB", { timeZone: appTimeZone(), weekday: "long", hour: "2-digit", minute: "2-digit" });
+  return ` Waits for office hours (${at}), or click Send now.`;
 }
 
 // The errors that stop an approval. The queue runs the same checks again when it sends.
@@ -182,7 +192,13 @@ export async function runDesk(a: DeskAction): Promise<DeskResult> {
         },
       );
       if (!result) throw new Error(`Not approved. ${problems.join(" ") || "Select a draft first."}`);
-      return { message: `${s(result, "email")} approved.${problems.length ? ` Not approved: ${problems.join(" ")}` : ""}`, activityId, approved: true };
+      return { message: `${s(result, "email")} approved.${await whenItGoes()}${problems.length ? ` Not approved: ${problems.join(" ")}` : ""}`, activityId, approved: true };
+    }
+    case "send_now": {
+      const r = await sendNow(a.items);
+      const bad = r.problems.join(" ");
+      if (!r.sent.length) throw new Error(`Nothing was sent. ${bad}`);
+      return { message: `${r.sent.length === 1 ? `Sent to ${r.sent[0]}.` : `${r.sent.length} emails sent.`}${bad ? ` Not sent: ${bad}` : ""}` };
     }
     case "save_email": {
       const lead = await getLead(a.id);
@@ -302,7 +318,7 @@ async function changeFollowup(a: Extract<DeskAction, { do: "followup" }>): Promi
     if (!hit?.length) throw new Error("This follow-up changed a moment ago. Read it again.");
     record({ table: "followups", id: f.id, before: { status: f.status, body: f.body }, after: { status, body } });
   });
-  return { message: { save: "Saved", approved: "Follow-up approved.", drafted: "Send cancelled.", cancelled: "Follow-up dropped." }[a.to], activityId, approved: a.to === "approved" };
+  return { message: { save: "Saved", approved: `Follow-up approved.${a.to === "approved" ? await whenItGoes() : ""}`, drafted: "Send cancelled.", cancelled: "Follow-up dropped." }[a.to], activityId, approved: a.to === "approved" };
 }
 
 async function applyTemplate(templateId: string, leadIds: string[]): Promise<DeskResult> {

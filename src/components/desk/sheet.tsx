@@ -3,8 +3,8 @@
 import { memo, useCallback, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
 import { parseCsv, toCsv, toImportRows } from "@/lib/csv";
 import { movesFor, STAGES, stageOf, type Stage } from "@/lib/stages";
-import { Dialog } from "./parts";
-import { nameOf, plural, type Card, type DeskProps, type Filter, type Lead } from "./types";
+import { Dialog, SendNow } from "./parts";
+import { leadItem, nameOf, plural, type Card, type DeskProps, type Filter, type Lead } from "./types";
 
 const COLS = [
   ["company", "Company"], ["stage", "Stage"], ["person", "Person"], ["place", "Place"], ["email", "Email"], ["task", "Manual task found"], ["tags", "Tags"], ["notes", "Notes"],
@@ -110,7 +110,7 @@ const Row = memo(function Row({ lead, card, selected, isOpen, flash, onSelect, a
 }, (a, b) => a.lead.updated_at === b.lead.updated_at && a.card?.id === b.card?.id && a.selected === b.selected && a.isOpen === b.isOpen && a.flash === b.flash);
 
 export function Sheet({
-  state, act, open, ask, openId, flash, selected, setSelected, filter, setFilter, live,
+  state, act, open, ask, sending, openId, flash, selected, setSelected, filter, setFilter, live,
 }: DeskProps & { openId: string | null; flash: Set<string>; selected: Set<string>; setSelected: Dispatch<SetStateAction<Set<string>>>; filter: Filter; setFilter: (f: Filter) => void; live: boolean }) {
   const [sort, setSort] = useState<[Col, 1 | -1] | null>(null);
   const [dialog, setDialog] = useState<"import" | "tag" | "campaign" | "view" | "remove" | "approve" | null>(null);
@@ -140,6 +140,7 @@ export function Sheet({
   const ids = [...selected];
   const chosen = state.leads.filter((l) => selected.has(l.id));
   const drafts = chosen.filter((l) => l.status === "drafted");
+  const sendable = chosen.filter((l) => ["drafted", "approved"].includes(l.status));
   const isView = (f: Filter) => (Object.keys(NO_FILTER) as (keyof Filter)[]).every((k) => (f[k] ?? "") === filter[k]);
   const clear = () => setSelected(new Set());
   // Rows are memoised, so this must work from the newest selection, not from the one of an old render.
@@ -220,7 +221,8 @@ export function Sheet({
       {ids.length > 0 && (
         <div className="bulk">
           <b>{ids.length} selected</b>
-          <button className="go" disabled={!drafts.length} onClick={() => show("approve")}>Approve {drafts.length || ""}</button>
+          <SendNow className="go" items={sendable.map(leadItem)} label={`Send ${sendable.length || ""} now`.replace("  ", " ")} state={state} act={act} sending={sending} onSent={clear} />
+          <button disabled={!drafts.length} onClick={() => show("approve")}>Approve {drafts.length || ""}</button>
           <button onClick={() => ask("", ids)}>Ask the chat about them</button>
           <button onClick={() => show("tag")}>Add tag</button>
           <button onClick={() => show("campaign")}>Change campaign</button>

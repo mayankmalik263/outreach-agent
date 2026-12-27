@@ -55,7 +55,19 @@ export type DeskProps = {
   open: (id: string | null) => void;
   say: (text: string, ids?: string[]) => void; // sends a chat message
   ask: (text: string, ids?: string[]) => void; // only fills the chat box
+  sending: boolean; // "Send now" is at work
 };
+
+// What "Send now" sends. `seen` is the version on the screen, so a text that changed is not sent unread.
+export type SendItem = { kind: "lead" | "followup"; id: string; seen: string };
+export const leadItem = (l: Lead): SendItem => ({ kind: "lead", id: l.id, seen: l.updated_at });
+export const followupItem = (f: Followup): SendItem => ({ kind: "followup", id: f.id, seen: f.updated_at });
+// All approved emails, in the order of the calendar.
+export const waitingItems = (state: DeskState): SendItem[] =>
+  state.plan.flatMap((p) => {
+    const row = p.kind === "lead" ? state.leads.find((l) => l.id === p.id) : state.followups.find((f) => f.id === p.id);
+    return row ? [{ kind: p.kind, id: p.id, seen: row.updated_at }] : [];
+  });
 
 export const nameOf = (l: Lead) => l.company || l.full_name || l.email || "Unknown";
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

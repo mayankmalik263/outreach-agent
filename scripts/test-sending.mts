@@ -16,7 +16,7 @@ const { parseBusinesses } = await import("../src/lib/businesses");
 const { dailyCap } = await import("../src/lib/env");
 const { removeLeads, restoreLeads } = await import("../src/lib/removed");
 const { gmailExpired, saveGmail, signIn, signInUrl } = await import("../src/lib/gmail");
-const { pauseReason, processQueue, queueStatus, setPaused } = await import("../src/lib/sender");
+const { pauseReason, processQueue, queueStatus, sendNow, setPaused } = await import("../src/lib/sender");
 
 let failed = 0;
 function check(name: string, got: unknown, want: unknown) {
@@ -298,6 +298,41 @@ const said = (p: Promise<any>) => p.then((r) => r.message as string, (e) => `ERR
   const { outbox } = setup([lead("later", { send_after: new Date(Date.now() + 86_400_000).toISOString() })]);
   await processQueue();
   check("an email with a later day waits", [outbox.length, (await queueStatus()).outsideWindow], [0, 1]);
+}
+
+// ---- Send now, and the counts that the chat gets
+{
+  process.env.SEND_WINDOW = "00:00-00:01"; // closed, so only "Send now" can send
+  const { deskCounts } = await import("../src/lib/counts");
+  const closed = setup([lead("w")]);
+  await processQueue();
+  check("the queue waits outside office hours", [closed.outbox.length, closed.t.leads[0].status], [0, "approved"]);
+  const later = new Date(Date.now() + 86_400_000).toISOString();
+  const rows = [lead("draft", { status: "drafted" }), lead("late", { send_after: later }), lead("stale"), lead("bad", { body: "No opt-out here." }), lead("boss", { domain: "no.com", email: "x@no.com" }), lead("no", { status: "do_not_contact", domain: "no.com" }), lead("went", { status: "sent", sent_at: ago(3000), gmail_thread_id: "th" }), lead("other", { status: "drafted", campaign_id: "c2" })];
+  const { t, outbox } = setup(rows, [{ id: "f", lead_id: "went", body: good, status: "drafted", updated_at: ago(1) }]);
+  t.campaigns.push({ id: "c2", name: "websites" });
+  const c = await deskCounts();
+  check("the counts cover all campaigns", [c.review, c.approved, c.followups, c.stages.Contacted], [2, 4, 1, 1]);
+  const item = (id: string) => ({ kind: "lead" as const, id, seen: t.leads.find((l) => l.id === id).updated_at });
+  const items = [item("draft"), item("late"), { ...item("stale"), seen: ago(99) }, item("bad"), item("boss"), { kind: "followup" as const, id: "f", seen: t.followups[0].updated_at }];
+  const r = await sendNow(items, 0);
+  check("send now sends drafts, later days and follow-ups at any time", [r.sent, outbox.length, t.followups[0].status], [["draft", "late", "went"], 3, "sent"]);
+  check("send now keeps the checks", [r.problems.length, /Read it again/.test(r.problems[0]), /do-not-contact/.test(r.problems[2]), t.leads[2].status], [3, true, true, "approved"]);
+  check("send now never sends twice", [(await sendNow([item("draft")], 0)).sent.length, outbox.length], [0, 3]);
+  const twice = item("other");
+  const both = await Promise.all([sendNow([twice], 0), sendNow([twice], 0)]);
+  check("two clicks send one email", [both.flatMap((x) => x.sent), outbox.length], [["other"], 4]);
+  check("the counts follow", [(await deskCounts()).review, (await deskCounts()).sentToday], [0, 4]);
+  process.env.DAILY_CAP = "4";
+  check("send now stops at the daily limit", /limit of 4/.test((await sendNow([item("stale")], 0)).problems[0]), true);
+  process.env.DAILY_CAP = "10";
+  await setPaused(true);
+  check("send now stops when sending is paused", await sendNow([item("stale")], 0).catch((e) => /Resume sending/.test(e.message)), true);
+  await setPaused(false);
+  google.expired = true;
+  check("send now says when Gmail is not connected", [await sendNow([item("stale")], 0).catch((e) => /Connect Gmail/.test(e.message)), t.leads[2].status], [true, "approved"]);
+  google.expired = false;
+  process.env.SEND_WINDOW = "off";
 }
 
 console.log(failed ? `\n${failed} test(s) failed.` : "\nAll tests passed. No email was sent.");

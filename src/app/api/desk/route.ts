@@ -5,6 +5,9 @@ import { DeskAction, runDesk } from "@/lib/desk";
 import { processQueue } from "@/lib/sender";
 import { readSession, SESSION_COOKIE } from "@/lib/session";
 
+// "Send now" sends several emails, one after the other.
+export const maxDuration = 120;
+
 // Every change that Mayank makes on the desk. Claude has no tool that calls this.
 export async function POST(request: Request) {
   if (!readSession((await cookies()).get(SESSION_COOKIE)?.value)) return Response.json({ error: "Sign in first." }, { status: 401 });

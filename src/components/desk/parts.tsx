@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Stage } from "@/lib/stages";
-import type { Detail, Lead } from "./types";
+import { plural, type DeskProps, type Detail, type Lead, type SendItem } from "./types";
 
 export const Pill = ({ stage }: { stage: Stage }) => <span className={`pill s-${stage.replace(/ /g, "-")}`}>{stage}</span>;
 
@@ -29,6 +29,23 @@ export function Dialog({ title, children, ok, onOk, onClose }: { title: string; 
         </menu>
       </form>
     </dialog>
+  );
+}
+
+// Sends emails at once, also at night and on a weekend. It asks first, because a sent email cannot come back.
+export function SendNow({ items, label, state, act, sending, className = "", onSent }: Pick<DeskProps, "state" | "act" | "sending"> & { items: SendItem[]; label: string; className?: string; onSent?: () => void }) {
+  const [asked, setAsked] = useState<SendItem[] | null>(null);
+  const left = Math.max(0, state.dailyCap - state.sentToday);
+  return (
+    <>
+      <button className={className} disabled={sending || !items.length} onClick={() => setAsked(items)}>{sending ? "Sending…" : label}</button>
+      {asked && (
+        <Dialog title={`Send ${plural(asked.length, "email")} now?`} ok="Send now" onClose={() => setAsked(null)} onOk={() => void act({ do: "send_now", items: asked }).then((ok) => ok && onSent?.())}>
+          <p>{asked.length === 1 ? "It goes" : "They go"} out from {state.gmail ?? "your Gmail"} at once, at any time of the day. You cannot undo this.</p>
+          {asked.length > left && <p className="note">You can send {left} more today. The limit is {state.dailyCap} a day, so the rest stay where they are.</p>}
+        </Dialog>
+      )}
+    </>
   );
 }
 

@@ -3,15 +3,16 @@
 import { useState } from "react";
 import { DEALS, movesFor, stageOf, type Stage } from "@/lib/stages";
 import { fillTemplate } from "@/lib/template";
-import { Dialog, Pill } from "./parts";
-import { nameOf, plural, type DeskProps, type Followup, type Lead, type PlanItem, type Step, type Template } from "./types";
+import { Dialog, Pill, SendNow } from "./parts";
+import { followupItem, nameOf, plural, waitingItems, type DeskProps, type Followup, type Lead, type PlanItem, type Step, type Template } from "./types";
 
 const dayName = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short", timeZone: "UTC" });
 
-export function Calendar({ state, act, open, pause }: DeskProps & { pause: (paused: boolean) => void }) {
+export function Calendar({ state, act, open, sending, pause }: DeskProps & { pause: (paused: boolean) => void }) {
   const leads = new Map(state.leads.map((l) => [l.id, l]));
   const days = state.planDays;
   const later = state.plan.filter((p) => !days.includes(p.day));
+  const waiting = waitingItems(state);
   const item = (p: PlanItem) => {
     const lead = leads.get(p.lead_id);
     if (!lead) return null;
@@ -33,6 +34,7 @@ export function Calendar({ state, act, open, pause }: DeskProps & { pause: (paus
               <button disabled={i === days.length - 1} aria-label={`Move ${name} one day later`} onClick={() => void act({ do: "move", id: p.id, day: days[i + 1] })}>→</button>
             </>
           )}
+          <SendNow items={waiting.filter((w) => w.id === p.id)} label="Send now" state={state} act={act} sending={sending} />
           <button onClick={() => void cancel()}>Cancel send</button>
         </p>
       </div>
@@ -44,6 +46,7 @@ export function Calendar({ state, act, open, pause }: DeskProps & { pause: (paus
         <h1>Send calendar</h1>
         <span>Office hours of the recipient, at most {state.dailyCap} a day. Times are yours.</span>
         <span className="gap" />
+        {waiting.length > 0 && <SendNow className="go" items={waiting} label={`Send all ${waiting.length} now`} state={state} act={act} sending={sending} />}
         <button onClick={() => pause(!state.queue.paused)}>{state.queue.paused ? "Resume sending" : "Pause sending"}</button>
       </div>
       <div className="week">
@@ -110,7 +113,7 @@ function StepRow({ step, act }: { step: Step; act: DeskProps["act"] }) {
   );
 }
 
-function FollowupCard({ f, lead, act, open }: { f: Followup; lead: Lead; act: DeskProps["act"]; open: DeskProps["open"] }) {
+function FollowupCard({ f, lead, state, act, open, sending }: Pick<DeskProps, "state" | "act" | "open" | "sending"> & { f: Followup; lead: Lead }) {
   const [edit, setEdit] = useState<{ body: string; seen: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const locked = f.status === "approved" || f.status === "sending";
@@ -126,9 +129,10 @@ function FollowupCard({ f, lead, act, open }: { f: Followup; lead: Lead; act: De
       {f.error && <p className="note">{f.error}</p>}
       <textarea rows={6} aria-label={`Follow-up to ${nameOf(lead)}`} disabled={locked || busy} maxLength={1500} value={edit?.body ?? f.body} onChange={(e) => setEdit({ body: e.target.value, seen: edit?.seen ?? f.updated_at })} />
       <div className="acts">
+        {!edit && <SendNow className="go" items={f.status === "sending" ? [] : [followupItem(f)]} label="Send now" state={state} act={act} sending={sending || busy} />}
         {locked ? <button disabled={busy || f.status === "sending"} onClick={() => void run("drafted")}>Cancel send</button> : (
           <>
-            <button className="go" disabled={busy} onClick={() => void run("approved")}>{edit ? "Save and approve" : "Approve"}</button>
+            <button disabled={busy} onClick={() => void run("approved")} title="It goes out in office hours">{edit ? "Save and approve" : "Approve for later"}</button>
             {edit && <button disabled={busy} onClick={() => void run("save")}>Save</button>}
             <button disabled={busy} onClick={() => void run("cancelled")}>Drop</button>
           </>
@@ -138,7 +142,7 @@ function FollowupCard({ f, lead, act, open }: { f: Followup; lead: Lead; act: De
   );
 }
 
-export function FollowUps({ state, act, open, say, checkReplies, checking }: DeskProps & { checkReplies: () => void; checking: boolean }) {
+export function FollowUps({ state, act, open, say, sending, checkReplies, checking }: DeskProps & { checkReplies: () => void; checking: boolean }) {
   const leads = new Map(state.leads.map((l) => [l.id, l]));
   const written = state.followups.filter((f) => ["drafted", "approved", "sending", "failed"].includes(f.status) && leads.has(f.lead_id));
   const due = state.due.filter((d) => leads.has(d.id));
@@ -153,7 +157,7 @@ export function FollowUps({ state, act, open, say, checkReplies, checking }: Des
       <div className="two">
         <section>
           <h2>To review</h2>
-          {written.length ? written.map((f) => <FollowupCard key={f.id} f={f} lead={leads.get(f.lead_id)!} act={act} open={open} />) : <p className="none">No follow-ups wait for you.</p>}
+          {written.length ? written.map((f) => <FollowupCard key={f.id} f={f} lead={leads.get(f.lead_id)!} state={state} act={act} open={open} sending={sending} />) : <p className="none">No follow-ups wait for you.</p>}
         </section>
         <section>
           <h2>Due, not written yet</h2>

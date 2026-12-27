@@ -94,6 +94,8 @@ Claude **cannot** approve or send. The MCP tools stop at `save_draft`. Only the 
 | ✅ | **One-click approve & send** | The email goes out within about a minute. "Cancel send" stops it before it goes. |
 | 🛡️ | **Account-safe sending** | Daily cap (default 10), 45–90 s spacing, atomic claim (no double sends), duplicate checks. |
 | 🕘 | **Office hours only** | Emails go out Monday to Friday, 9:00–17:00 in the recipient's own time zone. An email that is approved at night waits. |
+| ⚡ | **Send now** | Sends a draft, an approved email or a follow-up at once, at any time of the day. It is in Review, Leads, Calendar and Follow-ups. The text checks, the do-not-contact list, pause, the bounce stop and the daily cap still apply. |
+| 🔢 | **Exact counts in the chat** | The app counts drafts, approved and sent emails from the database, gives the numbers to Claude with each message, and prints them under each answer. |
 | 🚦 | **Checks at send time** | Plain code checks each email when you approve it and again before it leaves: opt-out line, one link, no placeholders, valid address, do-not-contact list. "Do not contact" on one person covers the company. |
 | 🛑 | **Bounce stop and pause** | Sending stops when 3 or more of the last 50 emails, and more than 5%, bounce. Only the owner can pause or resume, in the dashboard. |
 | 🗺️ | **Free lead search and website check** | `find_businesses` searches OpenStreetMap. `check_sites` reads home pages for simple facts. Both use no credits. |
@@ -225,7 +227,7 @@ stateDiagram-v2
 | `find_businesses` | Finds local businesses of one kind around a place on OpenStreetMap (18 kinds). Returns companies, not people. | free |
 | `check_sites` | Reads the home page and sitemap of up to 20 websites: tools in use, ads tags, old copyright year, printed emails. | free |
 | `remove_leads` | Clears old unsent emails and leads from the lists. Nothing is deleted: the dashboard can put them back. | free |
-| `list_leads` | Lists leads with the chosen problem, your notes ("wrong problem"), today's count, the cap, and the queue. | free |
+| `list_leads` | Lists leads with the chosen problem, your notes ("wrong problem"), the exact counts of the desk, the cap, and the queue. | free |
 | `list_due_followups` | Sent leads with no reply after N working days. | free |
 | `save_followup` | Saves one follow-up draft for the same thread. | free |
 | `save_sample` | Publishes a free sample page and returns its link. | free |
@@ -295,6 +297,7 @@ outreach-agent/
         ├── firecrawl.ts        # Firecrawl REST client
         ├── gmail.ts            # Google OAuth, Gmail send, thread headers
         ├── sender.ts           # Queue, daily cap, pause, bounce stop, follow-ups, reply check
+        ├── counts.ts           # The one place that counts leads for the chat
         ├── window.ts           # Send window in the recipient's time zone
         ├── gate.ts             # Last check before an email leaves, do-not-contact list
         ├── desk.ts · stages.ts # Owner actions, one stage per lead

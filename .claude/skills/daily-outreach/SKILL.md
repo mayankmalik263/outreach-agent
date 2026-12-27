@@ -14,7 +14,7 @@ Use the `outreach-agent` MCP tools. You never approve or send. Mayank approves i
 
 ## Steps
 
-1. **Status.** `list_leads` (campaign `ai-automation`, limit 50). If it shows `sending_stopped`, put the reason first in the summary. Note `sent_today`, `daily_cap`, and leads with a `note` from Mayank (for example "wrong problem"). Fix those first: rewrite about the next card, or rescan.
+1. **Status.** `list_leads` (campaign `ai-automation`, limit 50). If it shows `sending_stopped`, put the reason first in the summary. Use the numbers in `counts` and never count the list yourself. Note `sent_today`, `daily_cap`, and leads with a `note` from Mayank (for example "wrong problem"). Fix those first: rewrite about the next card, or rescan.
    If Mayank asks to remove or clear the old emails, call `remove_leads` before you look for new leads.
 2. **Replies.** `check_replies`. If it says Gmail needs a reconnect, say so in the summary and go on.
 3. **Follow-ups.** `list_due_followups` (leave `days` out: it then follows the sequence that Mayank set). For each lead: one follow-up with `save_followup`, 30–80 words, with ONE new thing (the sample link from `save_sample`, a second quote, or a short example output). Follow-ups count toward the 10.

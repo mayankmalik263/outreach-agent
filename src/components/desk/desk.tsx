@@ -4,10 +4,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatDock, type ChatHandle } from "./chat-dock";
 import { LeadPanel } from "./lead-panel";
+import { SendNow } from "./parts";
 import { Review } from "./review";
 import { Calendar, Deals, FollowUps, Results, Templates } from "./screens";
 import { NO_FILTER, Sheet } from "./sheet";
-import type { DeskAction, DeskState, Filter } from "./types";
+import { plural, waitingItems, type DeskAction, type DeskState, type Filter } from "./types";
 
 const VIEWS = [
   ["leads", "Leads", "M3 5h18v14H3zM3 10h18M9 5v14"],
@@ -43,6 +44,7 @@ export default function Desk() {
   const [draft, setDraft] = useState<string | null>(null);
   const [tall, setTall] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [sending, setSending] = useState(false);
   const [toast, setToast] = useState<Toast | null>(() => {
     const error = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("gmail_error");
     return error ? { text: `Gmail: ${error}`, bad: true } : null;
@@ -113,6 +115,11 @@ export default function Desk() {
   }, [toast]);
 
   const act = useCallback(async (action: DeskAction) => {
+    const send = action.do === "send_now";
+    if (send) {
+      setSending(true);
+      setToast({ text: `Sending ${plural(action.items.length, "email")}…` });
+    }
     try {
       const r = await post("/api/desk", action);
       setToast({ text: r.message, undo: r.activityId });
@@ -122,6 +129,8 @@ export default function Desk() {
       setToast({ text: e instanceof Error ? e.message : String(e), bad: true });
       void load(true);
       return false;
+    } finally {
+      if (send) setSending(false);
     }
   }, [load]);
 
@@ -177,7 +186,9 @@ export default function Desk() {
     calendar: state.plan.length,
     followups: state.followups.filter((f) => f.status === "drafted").length + state.due.length,
   };
-  const props = { state, act, open, say, ask };
+  const props = { state, act, open, say, ask, sending };
+  const waiting = waitingItems(state);
+  const opens = state.queue.windowOpensAt ? new Date(state.queue.windowOpensAt).toLocaleString([], { weekday: "long", hour: "2-digit", minute: "2-digit" }) : null;
   return (
     <div className={`desk ${lead ? "has-lead" : ""} ${tall ? "tall" : ""}`}>
       <nav aria-label="Main">
@@ -200,6 +211,9 @@ export default function Desk() {
         {!state.deskReady && <p className="note top">One setup step is left. Run supabase/migrations/005_daily_desk.sql in the Supabase SQL Editor. Until then, tags, notes, deals after a reply, templates, saved views, the activity list and undo do not work.</p>}
         {(!state.gmail || state.gmailExpired) && <p className="note top">{state.gmailExpired ? "Google ended the Gmail connection. Approved emails wait." : "Connect Gmail to send approved emails."} <a className="go" href="/api/auth/login">Connect Gmail</a></p>}
         {state.queue.paused && <p className="note top">Sending is stopped. {state.queue.paused} <button onClick={() => void pause(false)}>Resume sending</button></p>}
+        {waiting.length > 0 && state.queue.outsideWindow > 0 && state.gmail && !state.gmailExpired && !state.queue.paused && view !== "calendar" && (
+          <p className="note top">{plural(waiting.length, "approved email")} not sent yet. {waiting.length === 1 ? "It waits" : "They wait"} for office hours{opens ? ` (${opens})` : ""}. <SendNow className="go" items={waiting} label={waiting.length === 1 ? "Send it now" : `Send all ${waiting.length} now`} state={state} act={act} sending={sending} /></p>
+        )}
         {view === "leads" && <Sheet {...props} openId={openId} flash={flash} selected={selected} setSelected={setSelected} filter={filter} setFilter={setFilter} live={live} />}
         {view === "review" && <Review {...props} current={draft} setCurrent={setDraft} />}
         {view === "calendar" && <Calendar {...props} pause={(p) => void pause(p)} />}
