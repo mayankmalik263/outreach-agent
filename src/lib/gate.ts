@@ -20,6 +20,20 @@ export function gateText(input: { sales: boolean; to: string | null; subject: st
   return errors;
 }
 
+// ---- One person, one email ----------------------------------------------------------
+
+// The same person can be in the sheet twice, for example with two LinkedIn pages. Returns the reason to stop, or null.
+// An email that is approved also counts, except when the caller sends now.
+export async function sameAddress(lead: { id: string; email: string | null }, approvedCounts: boolean): Promise<string | null> {
+  if (!lead.email) return null;
+  const { data, error } = await db().from("leads").select("id, status, sent_at").in("email", [...new Set([lead.email, lead.email.toLowerCase()])]).neq("id", lead.id);
+  if (error) throw new Error(`Could not check for a double email: ${error.message}`);
+  const rows = data ?? [];
+  if (rows.some((l) => l.sent_at || ["sending", "sent", "replied"].includes(l.status))) return `${lead.email} already got an email from you. This is the same person twice, so skip this one.`;
+  if (approvedCounts && rows.some((l) => l.status === "approved")) return `Another email to ${lead.email} is already approved. This is the same person twice, so skip this one.`;
+  return null;
+}
+
 // ---- Do-not-contact list ------------------------------------------------------------
 
 export type Blocklist = { emails: Set<string>; domains: Set<string> };

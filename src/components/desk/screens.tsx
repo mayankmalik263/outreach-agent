@@ -27,7 +27,7 @@ export function Calendar({ state, act, open, sending, pause }: DeskProps & { pau
           <b>{name}</b>
           <span>{p.kind === "followup" ? "Follow-up" : lead.full_name}</span>
         </button>
-        <p>
+        <div className="row">
           {p.kind === "lead" && i >= 0 && (
             <>
               <button disabled={i === 0} aria-label={`Move ${name} one day earlier`} onClick={() => void act({ do: "move", id: p.id, day: days[i - 1] })}>←</button>
@@ -36,7 +36,7 @@ export function Calendar({ state, act, open, sending, pause }: DeskProps & { pau
           )}
           <SendNow items={waiting.filter((w) => w.id === p.id)} label="Send now" state={state} act={act} sending={sending} />
           <button onClick={() => void cancel()}>Cancel send</button>
-        </p>
+        </div>
       </div>
     );
   };

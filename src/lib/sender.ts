@@ -1,7 +1,7 @@
 import { note } from "./activity";
 import { campaignName, db, getLead, type Followup, type Lead } from "./db";
 import { dailyCap } from "./env";
-import { blockedBy, gateText, loadBlocklist, type Blocklist } from "./gate";
+import { blockedBy, gateText, loadBlocklist, sameAddress, type Blocklist } from "./gate";
 import { canReadMetadata, gmailReady, connectedGmail, sendEmail, threadMessages } from "./gmail";
 import { stageOf } from "./stages";
 import { isSales } from "./style";
@@ -209,7 +209,9 @@ async function nextLead(blocklist: Blocklist): Promise<Lead | null> {
     if (lead.send_after && Date.parse(lead.send_after) > Date.now()) continue; // Moved to a later day in the calendar.
     const blocked = blockedBy(blocklist, lead.email, lead.domain);
     const errors = blocked ? [] : gateText({ sales: isSales(await campaignName(lead.campaign_id)), to: lead.email, subject: lead.subject, body: lead.body });
-    if (blocked || errors.length) await rejectLead(lead, blocked, errors);
+    const twin = blocked ? null : await sameAddress(lead, false);
+    if (twin) await db().from("leads").update({ status: "skipped", error: twin, updated_at: now() }).eq("id", lead.id).eq("status", "approved");
+    else if (blocked || errors.length) await rejectLead(lead, blocked, errors);
     else if (windowOpen(recipientZone(lead.location, lead.domain))) return lead;
   }
   return null;
@@ -306,6 +308,8 @@ export async function sendNow(items: SendItem[], gapMs = 1500): Promise<SendNowR
     const errors = blocked
       ? [`${blocked} is on the do-not-contact list.`]
       : gateText({ sales: isSales(await campaignName(lead.campaign_id)), to: lead.email, subject: lead.subject, body: f ? f.body : lead.body, followup: Boolean(f) });
+    const twin = f ? null : await sameAddress(lead, false);
+    if (twin) errors.unshift(twin);
     if (errors.length) {
       fail(errors.join(" "));
       continue;

@@ -12,7 +12,7 @@ import { countsForClaude, deskCounts } from "./counts";
 import { evidencePack, fingerprints, loadSources, scanBusiness } from "./scan";
 import { checkSite } from "./sitecheck";
 import { BUSINESS_TAGS, findBusinesses, type BusinessKind } from "./businesses";
-import { blockedBy, loadBlocklist } from "./gate";
+import { blockedBy, loadBlocklist, sameAddress } from "./gate";
 import { isRemoved, removeLeads } from "./removed";
 import { getProblem, ProblemInput, saveProblems } from "./problems";
 import { checkDraft, isSales } from "./style";
@@ -343,6 +343,8 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
         if (LOCKED.includes(lead.status)) {
           throw new Error(`Lead status is ${lead.status}. It cannot get a new draft.`);
         }
+        const twin = await sameAddress(lead, true);
+        if (twin) throw new Error(`${twin} Call skip_lead, then use another lead.`);
         const campaign = await campaignName(lead.campaign_id);
         const problem = isSales(campaign) ? await getProblem(lead.problem_id) : null;
         const check = checkDraft({ campaign, subject, body, problem });

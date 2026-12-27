@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { note, track, undoActivity } from "./activity";
 import { campaignName, db, getLead, needsDesk, updateLead, type Followup, type Lead } from "./db";
-import { blockedBy, gateText, loadBlocklist, validEmail, type Blocklist } from "./gate";
+import { blockedBy, gateText, loadBlocklist, sameAddress, validEmail, type Blocklist } from "./gate";
 import { normalizeDomain } from "./leads";
 import { buildPlan, dayStart, planDays } from "./plan";
 import { rejectChosenProblem } from "./problems";
@@ -103,7 +103,8 @@ async function whenItGoes(): Promise<string> {
 export async function approvalErrors(lead: Lead, list?: Blocklist): Promise<string[]> {
   const blocked = blockedBy(list ?? (await loadBlocklist()), lead.email, lead.domain);
   if (blocked) return [`${blocked} is on the do-not-contact list.`];
-  return gateText({ sales: isSales(await campaignName(lead.campaign_id)), to: lead.email, subject: lead.subject, body: lead.body });
+  const twin = await sameAddress(lead, true);
+  return [...(twin ? [twin] : []), ...gateText({ sales: isSales(await campaignName(lead.campaign_id)), to: lead.email, subject: lead.subject, body: lead.body })];
 }
 
 async function editCell(lead: Lead, field: string, raw: string): Promise<Partial<Lead>> {

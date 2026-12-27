@@ -135,8 +135,8 @@
   .ev, .card, .due { margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--card); }
   .ev > button, .card > button { padding: 2px; }
   .ev time { display: block; color: var(--muted); }
-  .ev p, .card p { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-  .ev p button, .card p button { min-height: 28px; padding: 0 9px; }
+  .ev .row, .card p { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .ev .row > button, .card p button { min-height: 28px; padding: 0 9px; }
   .later { padding: 12px 16px; border-top: 1px solid var(--line); }
   .later > div { display: flex; flex-wrap: wrap; gap: 8px; }
   .board { display: grid; grid-template-columns: repeat(6, minmax(150px, 1fr)); gap: 10px; padding: 4px 16px 16px; }

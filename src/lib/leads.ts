@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- provider and Google JSON responses are untyped; fields are checked at use. */
 import { alexandria, summarizeSite } from "./firecrawl";
-import { blockedBy, loadBlocklist } from "./gate";
+import { blockedBy, loadBlocklist, sameAddress } from "./gate";
 import { publishedEmailFor } from "./sitecheck";
 import { record } from "./tracker";
 import { campaignId, db, getLead, LOCKED, updateLead, type Lead } from "./db";
@@ -122,6 +122,10 @@ export async function searchPeople(prompt: string, limit: number): Promise<Found
   } catch (e) {
     errors.push(String(e));
   }
+  // The first search found nobody, and the second one needs a click from Mayank. That is not a fault of the search text.
+  if (errors.some((e) => e.includes("THIRD_PARTY_DATA_TERMS_REQUIRED"))) {
+    throw new Error("The first people search found nobody. The backup search (Apollo) is off until Mayank accepts its terms at https://www.firecrawl.dev/app/alexandria/apollo. Do not call find_leads with the same request again. Use search_web, read_page and add_leads, and tell Mayank about the terms in one short line.");
+  }
   if (errors.length) throw new Error(`Lead search failed: ${errors.join(" | ")}`);
   return [];
 }
@@ -140,9 +144,12 @@ export async function saveLeads(campaign: string, people: FoundPerson[]): Promis
       .filter(Boolean),
   );
   const blocklist = await loadBlocklist();
-  const fresh = people.filter(
-    (p) => !blockedBy(blocklist, null, p.domain) && !seen.has(p.linkedin_url) && !seen.has(`${p.full_name}|${p.company}`.toLowerCase()),
-  );
+  const fresh = people.filter((p) => {
+    const keys = [p.linkedin_url, `${p.full_name}|${p.company}`.toLowerCase()].filter(Boolean);
+    if (blockedBy(blocklist, null, p.domain) || keys.some((k) => seen.has(k))) return false;
+    keys.forEach((k) => seen.add(k)); // One search can return the same person twice.
+    return true;
+  });
   if (!fresh.length) return [];
   const { data, error } = await db()
     .from("leads")
@@ -234,11 +241,12 @@ export async function findEmail(leadId: string): Promise<Lead> {
     return getLead(leadId);
   }
   const blocked = blockedBy(await loadBlocklist(), hit.email, lead.domain);
+  const stop = blocked ? `On the do-not-contact list: ${blocked}` : await sameAddress({ id: leadId, email: hit.email }, true);
   await updateLead(leadId, {
     ...hit.patch,
     email: hit.email,
     email_source: hit.source,
-    ...(blocked ? { status: "skipped", error: `On the do-not-contact list: ${blocked}` } : { status: "ready" }),
+    ...(stop ? { status: "skipped", error: stop } : { status: "ready" }),
   });
   return getLead(leadId);
 }

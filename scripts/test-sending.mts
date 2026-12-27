@@ -335,5 +335,20 @@ const said = (p: Promise<any>) => p.then((r) => r.message as string, (e) => `ERR
   process.env.SEND_WINDOW = "off";
 }
 
+// ---- The same person twice in the sheet
+{
+  const twin = (id: string, more: any = {}) => lead(id, { email: "Asha@leaf.in", ...more });
+  const { t, outbox } = setup([twin("one", { status: "drafted" }), twin("two", { status: "drafted", email: "asha@leaf.in" }), twin("three", { email: "asha@leaf.in", approved_at: ago(1) })]);
+  t.leads[0].email = "asha@leaf.in";
+  const seen = (i: number) => t.leads[i].updated_at;
+  check("approve refuses a second email to one person", [/already approved/.test(await said(runDesk({ do: "approve", items: [{ id: "one", seen: seen(0) }] }))), t.leads[0].status], [true, "drafted"]);
+  check("send now sends one", [(await sendNow([{ kind: "lead", id: "one", seen: seen(0) }, { kind: "lead", id: "two", seen: seen(1) }], 0)).problems.length, outbox.length], [1, 1]);
+  await processQueue();
+  check("the queue skips the other one", [t.leads[2].status, /already got an email/.test(t.leads[2].error), outbox.length], ["skipped", true, 1]);
+  const { saveLeads } = await import("../src/lib/leads");
+  const p = { full_name: "Pia Rao", first_name: "Pia", last_name: "Rao", title: null, company: "Oak", domain: "oak.in", location: null, apollo_id: null, source: "village" };
+  check("one search with the same person twice gives one lead", (await saveLeads("ai-automation", [{ ...p, linkedin_url: "https://a" }, { ...p, linkedin_url: "https://b" }])).length, 1);
+}
+
 console.log(failed ? `\n${failed} test(s) failed.` : "\nAll tests passed. No email was sent.");
 process.exitCode = failed ? 1 : 0;

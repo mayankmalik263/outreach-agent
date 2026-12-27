@@ -212,7 +212,7 @@ export default function Desk() {
         {(!state.gmail || state.gmailExpired) && <p className="note top">{state.gmailExpired ? "Google ended the Gmail connection. Approved emails wait." : "Connect Gmail to send approved emails."} <a className="go" href="/api/auth/login">Connect Gmail</a></p>}
         {state.queue.paused && <p className="note top">Sending is stopped. {state.queue.paused} <button onClick={() => void pause(false)}>Resume sending</button></p>}
         {waiting.length > 0 && state.queue.outsideWindow > 0 && state.gmail && !state.gmailExpired && !state.queue.paused && view !== "calendar" && (
-          <p className="note top">{plural(waiting.length, "approved email")} not sent yet. {waiting.length === 1 ? "It waits" : "They wait"} for office hours{opens ? ` (${opens})` : ""}. <SendNow className="go" items={waiting} label={waiting.length === 1 ? "Send it now" : `Send all ${waiting.length} now`} state={state} act={act} sending={sending} /></p>
+          <div className="note top">{plural(waiting.length, "approved email")} not sent yet. {waiting.length === 1 ? "It waits" : "They wait"} for office hours{opens ? ` (${opens})` : ""}. <SendNow className="go" items={waiting} label={waiting.length === 1 ? "Send it now" : `Send all ${waiting.length} now`} state={state} act={act} sending={sending} /></div>
         )}
         {view === "leads" && <Sheet {...props} openId={openId} flash={flash} selected={selected} setSelected={setSelected} filter={filter} setFilter={setFilter} live={live} />}
         {view === "review" && <Review {...props} current={draft} setCurrent={setDraft} />}
