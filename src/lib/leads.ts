@@ -2,6 +2,7 @@
 import { alexandria, summarizeSite } from "./firecrawl";
 import { blockedBy, loadBlocklist } from "./gate";
 import { publishedEmailFor } from "./sitecheck";
+import { record } from "./tracker";
 import { campaignId, db, getLead, LOCKED, updateLead, type Lead } from "./db";
 
 export type FoundPerson = {
@@ -148,6 +149,7 @@ export async function saveLeads(campaign: string, people: FoundPerson[]): Promis
     .insert(fresh.map((p) => ({ ...p, campaign_id: cid, status: "new" })))
     .select("*");
   if (error) throw new Error(`Could not save leads: ${error.message}`);
+  for (const l of data as Lead[]) record({ table: "leads", id: l.id, before: null, after: { status: l.status } });
   return data as Lead[];
 }
 

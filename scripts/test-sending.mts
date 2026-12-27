@@ -217,5 +217,88 @@ function setup(leads: any[], followups: any[] = []) {
   globalThis.Date = RealDate;
 }
 
+// ---- Daily desk
+process.env.SEND_WINDOW = "off";
+const { runDesk } = await import("../src/lib/desk");
+const { buildPlan, planDays } = await import("../src/lib/plan");
+const { movesFor, stageOf } = await import("../src/lib/stages");
+const { track } = await import("../src/lib/activity");
+const { dueFollowups } = await import("../src/lib/followups");
+const { updateLead } = await import("../src/lib/db");
+const said = (p: Promise<any>) => p.then((r) => r.message as string, (e) => `ERROR ${e.message}`);
+{
+  const { t, outbox } = setup([lead("d1", { status: "drafted" }), lead("d2", { status: "drafted", body: "Hi {first_name}" }), lead("sentone", { status: "sent", sent_at: ago(99) })]);
+  const seen = (i: number) => ({ id: t.leads[i].id, seen: t.leads[i].updated_at });
+  check("approve takes the good draft and names the bad one", /^1 email approved\. Not approved: d2/.test(await said(runDesk({ do: "approve", items: [seen(0), seen(1)] }))), true);
+  check("approve changes only the good draft", t.leads.map((l) => l.status), ["approved", "drafted", "sent"]);
+  const act = t.activity.at(-1);
+  check("undo of an approval gives a draft", [await said(runDesk({ do: "undo", id: act.id })), t.leads[0].status], ["Undone.", "drafted"]);
+  check("a second undo is refused", /already undone/.test(await said(runDesk({ do: "undo", id: act.id }))), true);
+  const old = seen(0);
+  await new Promise((r) => setTimeout(r, 5));
+  await track("claude", () => "Wrote the email", () => updateLead("d1", { body: `New text. ${good}` }));
+  check("a text that changed after you read it is not approved", [/Read it again/.test(await said(runDesk({ do: "approve", items: [old] }))), t.leads[0].status], [true, "drafted"]);
+  check("your edit does not overwrite Claude's new text", [/while you typed/.test(await said(runDesk({ do: "save_email", ...old, subject: "mine", body: good }))), /New text/.test(t.leads[0].body)], [true, true]);
+  await runDesk({ do: "undo", id: t.activity.at(-1).id });
+  check("undo of a Claude rewrite gives the old text", t.leads[0].body, good);
+  await runDesk({ do: "approve", items: [seen(0)] });
+  const approval = t.activity.at(-1).id;
+  await processQueue();
+  check("undo cannot bring back a sent email", [/cannot be undone/.test(await said(runDesk({ do: "undo", id: approval }))), t.leads[0].status, outbox.length], [true, "sent", 1]);
+  check("the app logs what it sent", t.activity.at(-1).label, "Sent the email to d1");
+  check("skip leaves a sent email alone", /cannot be skipped/.test(await said(runDesk({ do: "skip", ids: ["sentone"] }))), true);
+}
+{
+  const { t } = setup([lead("a", { status: "sent", sent_at: ago(99) }), lead("b"), lead("c", { status: "new", email: null, subject: null, body: null })], [{ id: "f", lead_id: "a", body: good, status: "approved", updated_at: ago(1) }]);
+  await runDesk({ do: "stage", id: "a", to: "Call" });
+  check("a deal move stops the follow-up", [stageOf(t.leads[0]), t.leads[0].status, t.followups[0].status], ["Call", "replied", "cancelled"]);
+  await runDesk({ do: "undo", id: t.activity.at(-1).id });
+  check("undo of the move", [stageOf(t.leads[0]), t.followups[0].status], ["Contacted", "drafted"]);
+  check("no move to Approved", [movesFor(t.leads[2]).includes("Approved"), /Review/.test(await said(runDesk({ do: "stage", id: "c", to: "Approved" })))], [false, true]);
+  check("an approved email keeps its address", /Cancel the send/.test(await said(runDesk({ do: "edit", id: "b", field: "email", value: "x@y.com" }))), true);
+  check("a used address is refused", /already has/.test(await said(runDesk({ do: "edit", id: "c", field: "email", value: "b@b.com" }))), true);
+  await runDesk({ do: "edit", id: "c", field: "email", value: "New@C.com" });
+  check("a new address makes the lead ready", [t.leads[2].email, t.leads[2].status], ["new@c.com", "ready"]);
+  await runDesk({ do: "stage", id: "a", to: "Do not contact" });
+  const row = { company: "", name: "", title: "", place: "", email: "", website: "", tags: "", notes: "" };
+  const msg = await said(runDesk({ do: "import", campaign_id: "c1", rows: [{ ...row, company: "Green Fork", name: "Neha Verma", email: "neha@greenfork.in", tags: "food; noida" }, { ...row, company: "x", email: "b@b.com" }, { ...row, company: "A", email: "z@a.com" }, { ...row, company: "y", email: "nope" }] }));
+  check("import", [msg, t.leads.at(-1).domain, t.leads.at(-1).tags], ["1 lead imported. Left out: 1 already in the sheet, 1 on the do-not-contact list, 1 bad email address.", "greenfork.in", ["food", "noida"]]);
+}
+{
+  const { t } = setup([lead("a", { status: "ready", first_name: "Asha", company: "Leaf", problem_id: "p" }), lead("b", { status: "ready", first_name: "Ben", company: "Oak" }), lead("c")]);
+  t.templates = [{ id: "t", name: "Main", subject: "hi {company}", body: `Hi {first_name}. You say "{quote}". ${good}` }];
+  t.lead_problems = [{ id: "p", task: "They type orders", evidence: [{ quote: "order on WhatsApp" }] }];
+  const msg = await said(runDesk({ do: "template_use", id: "t", ids: ["a", "b", "c"] }));
+  check("a template fills the fields and never leaves a gap", [t.leads[0].subject, t.leads[0].status, /order on WhatsApp/.test(t.leads[0].body), t.leads[1].status, /b \(no quote\)|Oak \(no quote\)/.test(msg), t.leads[2].status], ["hi Leaf", "drafted", true, "ready", true, "approved"]);
+}
+{
+  const wait = (d: number) => ago(d * 1440);
+  const { t } = setup([lead("x", { status: "sent", sent_at: wait(30), gmail_thread_id: "th" }), lead("won", { status: "sent", deal_stage: "lost", sent_at: wait(30), gmail_thread_id: "th" })]);
+  t.sequence_steps = [{ step: 1, days: 4, enabled: true }, { step: 2, days: 7, enabled: true }, { step: 3, days: 14, enabled: false }];
+  const due = async () => (await dueFollowups()).map((l) => `${l.id}${l.followup_number}`);
+  check("the first follow-up is due, not for a lost deal", await due(), ["x1"]);
+  t.followups.push({ id: "1", lead_id: "x", status: "sent", sent_at: wait(2), updated_at: wait(2) });
+  check("the second waits its own days", await due(), []);
+  t.followups[0].sent_at = wait(15);
+  check("then the second is due", await due(), ["x2"]);
+  t.followups.push({ id: "2", lead_id: "x", status: "sent", sent_at: wait(14), updated_at: wait(14) });
+  check("a step that is off is not due", await due(), []);
+}
+{
+  process.env.SEND_WINDOW = "";
+  process.env.DAILY_CAP = "2";
+  const wed = new Date("2026-12-16T03:00:00Z"); // 08:30 in India
+  const at = (n: number, more = {}) => lead(`p${n}`, { location: "Pune, India", approved_at: `2026-12-15T0${n}:00:00Z`, ...more }) as any;
+  const plan = buildPlan([at(1), at(2), at(3), at(4, { send_after: "2026-12-20T18:30:00Z" }), at(5, { status: "sent" })], [], 1, wed);
+  check("plan: the cap moves emails to the next day, and your date counts", plan.map((p) => `${p.id} ${p.day}`), ["p1 2026-12-16", "p2 2026-12-17", "p3 2026-12-17", "p4 2026-12-21"]);
+  check("plan: opens at 9:00 in India", plan[0].at, "2026-12-16T03:30:00.000Z");
+  check("plan days skip the weekend", planDays(wed), ["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22"]);
+  process.env.DAILY_CAP = "10";
+  process.env.SEND_WINDOW = "off";
+  const { outbox } = setup([lead("later", { send_after: new Date(Date.now() + 86_400_000).toISOString() })]);
+  await processQueue();
+  check("an email with a later day waits", [outbox.length, (await queueStatus()).outsideWindow], [0, 1]);
+}
+
 console.log(failed ? `\n${failed} test(s) failed.` : "\nAll tests passed. No email was sent.");
 process.exitCode = failed ? 1 : 0;

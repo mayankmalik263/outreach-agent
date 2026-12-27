@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { env } from "./env";
+import { record, tracking } from "./tracker";
 
 export type LeadStatus =
   | "new"
@@ -47,6 +48,11 @@ export type Lead = {
   message_id_header: string | null;
   replied_at: string | null;
   reply_checked_at: string | null;
+  // Migration 005.
+  tags?: string[];
+  my_notes?: string | null;
+  deal_stage?: "call" | "proposal" | "won" | "lost" | null;
+  send_after?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -125,12 +131,17 @@ export async function campaignId(name: string): Promise<string> {
   return data.id as string;
 }
 
+// A hint for the owner when a column or a table of the Daily desk is not there yet.
+export const needsDesk = (message: string) => (/schema cache|does not exist/i.test(message) ? " Run supabase/migrations/005_daily_desk.sql in Supabase first." : "");
+
 export async function updateLead(id: string, patch: Partial<Lead>): Promise<void> {
+  const before = tracking() ? await getLead(id) : null;
   const { error } = await db()
     .from("leads")
     .update({ ...patch, updated_at: new Date().toISOString() })
     .eq("id", id);
-  if (error) throw new Error(`Could not update lead ${id}: ${error.message}`);
+  if (error) throw new Error(`Could not update lead ${id}: ${error.message}${needsDesk(error.message)}`);
+  if (before) record({ table: "leads", id, before, after: patch });
 }
 
 export async function campaignName(id: string): Promise<string> {

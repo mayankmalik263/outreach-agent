@@ -2,8 +2,9 @@
 // Nothing is deleted. The app must remember these people, so it does not find and email them again.
 // Sent, replied and do-not-contact leads never change.
 import { db, type Lead } from "./db";
+import { record } from "./tracker";
 
-const MARK = "Removed by you. Was: ";
+export const MARK = "Removed by you. Was: ";
 const REMOVABLE = ["new", "ready", "no_email", "drafted", "approved", "skipped", "failed"];
 
 export const isRemoved = (l: { status: string; error: string | null }) => l.status === "skipped" && Boolean(l.error?.startsWith(MARK));
@@ -25,14 +26,16 @@ export async function removeLeads(opts: { campaignId?: string; leadIds?: string[
   const now = new Date().toISOString();
   let approved = 0;
   const removed = await inBatches(leads, async (l) => {
+    const after = { status: "skipped", error: `${MARK}${l.status}.${l.error ? ` ${l.error}` : ""}` };
     const { data: hit, error: e } = await db()
       .from("leads")
-      .update({ status: "skipped", error: `${MARK}${l.status}.${l.error ? ` ${l.error}` : ""}`, updated_at: now })
+      .update({ ...after, updated_at: now })
       .eq("id", l.id)
       .eq("status", l.status) // The queue may have taken it in the meantime.
       .select("id");
     if (e) throw new Error(e.message);
     if (hit?.length && l.status === "approved") approved++;
+    if (hit?.length) record({ table: "leads", id: l.id, before: l, after });
     return Boolean(hit?.length);
   });
 
@@ -48,6 +51,7 @@ export async function removeLeads(opts: { campaignId?: string; leadIds?: string[
   }
   const cancelled = await inBatches(followups, async (f) => {
     const { data: hit } = await db().from("followups").update({ status: "cancelled", updated_at: now }).eq("id", f.id).eq("status", f.status).select("id");
+    if (hit?.length) record({ table: "followups", id: f.id, before: { status: f.status }, after: { status: "cancelled" } });
     return Boolean(hit?.length);
   });
   return { removed, approved_cancelled: approved, followups_cancelled: cancelled };

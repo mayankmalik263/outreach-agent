@@ -5,6 +5,7 @@ import { hardErrors } from "./style";
 
 const MAX_WORDS = 220;
 const EMAIL = /^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i;
+export const validEmail = (email: string) => EMAIL.test(email);
 const FREE_MAIL = /^(gmail|googlemail|yahoo|hotmail|outlook|live|icloud|proton|protonmail|rediffmail|aol)\./i;
 
 export function gateText(input: { sales: boolean; to: string | null; subject: string | null; body: string | null; followup?: boolean }): string[] {

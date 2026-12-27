@@ -20,6 +20,8 @@ export async function POST(request: Request) {
   const threadId = typeof body?.threadId === "string" ? body.threadId : null;
   if (!message || message.length > 8000) return Response.json({ error: "Write a message (8,000 characters at most)." }, { status: 400 });
 
+  const leadIds = Array.isArray(body?.leadIds) ? body.leadIds.filter((x: unknown): x is string => typeof x === "string" && /^[0-9a-f-]{36}$/i.test(x)).slice(0, 100) : [];
+
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -34,7 +36,7 @@ export async function POST(request: Request) {
       };
       try {
         // Keep reading to the end even when the browser leaves, so the answer is still saved.
-        for await (const event of chatTurn({ threadId, message, signal: request.signal })) send(event);
+        for await (const event of chatTurn({ threadId, message, leadIds, signal: request.signal })) send(event);
       } catch (e) {
         send({ type: "error", message: e instanceof Error ? e.message : String(e) });
       } finally {

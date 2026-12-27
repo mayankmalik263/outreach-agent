@@ -46,7 +46,7 @@ Banned phrases (the app warns about them): "I hope this email finds you well", "
 
 ## Follow-ups and stops
 
-- One follow-up only, in the same thread: 4 working days after the first email for ai-automation, 5 for internship. It adds one new thing (a sample link, a second piece of evidence, or an example output).
+- Follow-ups go in the same thread. Mayank sets how many (1 to 3) and the working days between them in the desk. `list_due_followups` follows his settings. Each one adds one new thing (a sample link, a second piece of evidence, or an example output).
 - When a person replies, stop all automation for that person. Mayank answers replies himself. The reply check (`check_replies`, and every 30 minutes from the queue) marks replies and bounces and cancels open follow-ups.
 - When a person says "no" or "remove me", Mayank marks the lead "Do not contact" in the dashboard.
 

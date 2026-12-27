@@ -3,6 +3,7 @@
 // Claude can NOT approve or send emails. Only Mayank approves, in the dashboard.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { track } from "./activity";
 import { campaignId, campaignName, db, getLead, LOCKED, updateLead, type Lead, type Problem } from "./db";
 import { dailyCap } from "./env";
 import { findEmail, normalizeDomain, researchCompany, saveLeads, searchPeople } from "./leads";
@@ -42,6 +43,9 @@ function short(l: Lead, problem?: Pick<Problem, "task" | "confidence" | "categor
     scanned: Boolean(l.scanned_at),
     problem: problem ? { task: problem.task, confidence: problem.confidence, category: problem.category } : null,
     note: l.note,
+    mayanks_notes: l.my_notes || undefined,
+    tags: l.tags?.length ? l.tags : undefined,
+    deal_stage: l.deal_stage || undefined,
     research: l.research,
     subject: l.subject,
     sent_at: l.sent_at,
@@ -49,11 +53,16 @@ function short(l: Lead, problem?: Pick<Problem, "task" | "confidence" | "categor
   };
 }
 
+const many = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
+const found = (r: { new_leads: number; leads: { company: string | null }[] } | undefined) =>
+  r?.new_leads === 1 ? `Found ${r.leads[0].company ?? "1 lead"}` : `Found ${many(r?.new_leads ?? 0, "lead")}`;
+
 export function registerTools(server: McpServer, opts: { dashboardUrl: string; beforeCall?: () => void }) {
-  async function safe<T>(fn: () => Promise<T>) {
+  // With a label, the changes of the tool go into the activity list, so Mayank can undo them.
+  async function safe<T>(fn: () => Promise<T>, label?: (result: T | undefined, rows: number) => string) {
     opts.beforeCall?.();
     try {
-      return text(await fn());
+      return text(label ? (await track("claude", label, fn)).result : await fn());
     } catch (e) {
       return { ...text(`Error: ${e instanceof Error ? e.message : String(e)}`), isError: true };
     }
@@ -88,7 +97,7 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
         const people = await searchPeople(prompt, limit);
         const saved = await saveLeads(campaign, people);
         return { found: people.length, new_leads: saved.length, leads: saved.map((l) => short(l)) };
-      }),
+      }, found),
   );
 
   server.registerTool(
@@ -193,7 +202,7 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
       safe(async () => {
         const { saved, rejected } = await addWebLeads(campaign, leads);
         return { new_leads: saved.length, leads: saved.map((l) => short(l)), rejected };
-      }),
+      }, found),
   );
 
   server.registerTool(
@@ -215,7 +224,7 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
           }
         }
         return out;
-      }),
+      }, (_r, n) => `Looked for the email address of ${many(n, "lead")}`),
   );
 
   server.registerTool(
@@ -297,8 +306,8 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
         const lead = await getLead(lead_id);
         if (LOCKED.includes(lead.status)) throw new Error(`Lead status is ${lead.status}. It cannot be skipped.`);
         await updateLead(lead_id, { status: "skipped", error: reason });
-        return { skipped: true };
-      }),
+        return { skipped: true, company: lead.company };
+      }, (r) => `Skipped ${r?.company ?? "a lead"}`),
   );
 
   server.registerTool(
@@ -312,7 +321,7 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
         lead_ids: z.array(z.string().uuid()).min(1).max(100).optional().describe("Only these leads."),
       },
     },
-    ({ campaign, lead_ids }) => safe(async () => removeLeads({ campaignId: campaign ? await campaignId(campaign) : undefined, leadIds: lead_ids })),
+    ({ campaign, lead_ids }) => safe(async () => removeLeads({ campaignId: campaign ? await campaignId(campaign) : undefined, leadIds: lead_ids }), (r) => `Removed ${many(r?.removed ?? 0, "lead")}`),
   );
 
   server.registerTool(
@@ -344,12 +353,13 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
         await updateLead(lead_id, { subject, body, status: "drafted", error: null, note: null });
         return {
           saved: true,
+          company: lead.company ?? lead.full_name,
           words: check.words,
           problem: problem?.task,
           warnings: check.warnings.length ? check.warnings : undefined,
           review_at: opts.dashboardUrl,
         };
-      }),
+      }, (r) => `Wrote the email to ${r?.company ?? "a lead"}`),
   );
 
   server.registerTool(
@@ -397,8 +407,8 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
     {
       title: "List leads due for a follow-up",
       description:
-        "Sent leads with no reply and no follow-up yet, sent at least `days` working days ago. Each comes with its first email and chosen problem, so you can write one short follow-up (save_followup).",
-      inputSchema: { days: z.number().int().min(2).max(15).default(4) },
+        "Sent leads with no reply where the next follow-up of Mayank's sequence is due (the desk sets the steps and the days). `days` replaces the wait before the first follow-up; leave it out to use his sequence. Each comes with its first email and chosen problem, so you can write one short follow-up (save_followup).",
+      inputSchema: { days: z.number().int().min(2).max(15).optional() },
       annotations: { readOnlyHint: true },
     },
     ({ days }) =>
@@ -411,7 +421,8 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
               id: l.id,
               name: l.full_name,
               company: l.company,
-              working_days_since_sent: l.working_days,
+              working_days_since_last_email: l.working_days,
+              followup_number: l.followup_number,
               first_subject: l.subject,
               first_body: l.body,
               problem: p ? { task: p.task, evidence: p.evidence, sample: p.sample } : null,
@@ -426,14 +437,15 @@ export function registerTools(server: McpServer, opts: { dashboardUrl: string; b
     {
       title: "Save follow-up draft",
       description:
-        "Save ONE follow-up for a sent lead. It goes in the same Gmail thread after Mayank approves it in the dashboard. 30–80 words, plain text, no 'just following up'. Add one new thing: a second piece of evidence, the free sample (link from save_sample), or a 2-line result. Keep a short opt-out.",
+        "Save the next follow-up for a sent lead (his sequence allows up to 3). It goes in the same Gmail thread after Mayank approves it in the dashboard. 30–80 words, plain text, no 'just following up'. Add one new thing: a second piece of evidence, the free sample (link from save_sample), or a 2-line result. Keep a short opt-out.",
       inputSchema: { lead_id: z.string().uuid(), body: z.string().min(40).max(1500) },
     },
     ({ lead_id, body }) =>
       safe(async () => {
         const { followup, warnings } = await saveFollowup(lead_id, body);
-        return { saved: true, id: followup.id, warnings: warnings.length ? warnings : undefined, review_at: opts.dashboardUrl };
-      }),
+        const lead = await getLead(lead_id);
+        return { saved: true, id: followup.id, company: lead.company ?? lead.full_name, warnings: warnings.length ? warnings : undefined, review_at: opts.dashboardUrl };
+      }, (r) => `Wrote a follow-up to ${r?.company ?? "a lead"}`),
   );
 
   server.registerTool(

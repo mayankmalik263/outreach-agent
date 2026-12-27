@@ -95,10 +95,13 @@ export function sendWindow(): Window | null {
   return { start: 9 * 60, end: 17 * 60 };
 }
 
+const clocks = new Map<string, Intl.DateTimeFormat>();
 export function windowOpen(zone: string, at = new Date()): boolean {
   const w = sendWindow();
   if (!w) return true;
-  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(at);
+  let format = clocks.get(zone);
+  if (!format) clocks.set(zone, (format = new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })));
+  const parts = format.formatToParts(at);
   const get = (t: string) => parts.find((p) => p.type === t)!.value;
   if (/Sat|Sun/.test(get("weekday"))) return false;
   const minutes = Number(get("hour")) * 60 + Number(get("minute"));
@@ -108,7 +111,25 @@ export function windowOpen(zone: string, at = new Date()): boolean {
 // The next time the window is open, to the minute. Null when it is always open.
 export function nextOpen(zone: string, from = new Date()): Date | null {
   if (!sendWindow()) return null;
+  // The search goes minute by minute, and the desk asks every 5 seconds. So remember the last answer.
+  const key = `${zone}|${process.env.SEND_WINDOW ?? ""}|${from.toISOString().slice(0, 10)}`;
+  const old = found.get(key);
+  if (old && from >= old.from && from <= old.open) return new Date(old.open);
+  const open = searchOpen(zone, from);
+  if (open) found.set(key, { from: new Date(from), open });
+  return open;
+}
+
+const found = new Map<string, { from: Date; open: Date }>();
+function searchOpen(zone: string, from: Date): Date | null {
   const t = new Date(Math.ceil(from.getTime() / 60_000) * 60_000);
-  for (let i = 0; i < 4 * 1440; i++, t.setTime(t.getTime() + 60_000)) if (windowOpen(zone, t)) return t;
+  if (windowOpen(zone, t)) return t;
+  // Steps of 15 minutes first, then back minute by minute to the exact start.
+  for (let i = 0; i < 4 * 96; i++) {
+    t.setTime(t.getTime() + 15 * 60_000);
+    if (!windowOpen(zone, t)) continue;
+    while (windowOpen(zone, new Date(t.getTime() - 60_000))) t.setTime(t.getTime() - 60_000);
+    return t;
+  }
   return null;
 }

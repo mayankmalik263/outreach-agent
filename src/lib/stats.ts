@@ -13,7 +13,8 @@ export async function replyStats() {
   const { data: leads, error } = await db()
     .from("leads")
     .select("id, status, problem_id, campaign_id, sent_at")
-    .in("status", ["sent", "replied"]);
+    .in("status", ["sent", "replied"])
+    .not("sent_at", "is", null); // A lead you met without an email is not a reply.
   if (error) throw new Error(error.message);
   const ids = (leads ?? []).map((l) => l.problem_id).filter(Boolean) as string[];
   const { data: problems } = ids.length

@@ -18,6 +18,7 @@ function matches(row: any, key: string, filter: string): boolean {
   if (op === "eq") return v !== null && same(v, arg);
   if (op === "neq") return v !== null && !same(v, arg);
   if (op === "in") return arg.slice(1, -1).split(",").map((x) => x.replace(/^"|"$/g, "")).includes(String(v));
+  if (op === "cs") return (JSON.parse(arg) as any[]).every((want) => (v ?? []).some((have: any) => Object.entries(want).every(([k, x]) => have[k] === x)));
   if (v === null) return false;
   if (op === "gt") return cmp(v, arg) > 0;
   if (op === "gte") return cmp(v, arg) >= 0;
@@ -40,7 +41,8 @@ export function fakeRest(t: Tables, url: URL, method: string, headers: Headers, 
     rows = (Array.isArray(body) ? body : [body]).map((r) => {
       const old = table.find((x) => (r.key ? x.key === r.key : r.id !== undefined && x.id === r.id));
       if (old) return Object.assign(old, r);
-      const made = { id: crypto.randomUUID(), ...r };
+      const at = new Date().toISOString();
+      const made = { id: crypto.randomUUID(), created_at: at, updated_at: at, ...(name === "followups" ? { status: "drafted" } : {}), ...r };
       table.push(made);
       return made;
     });

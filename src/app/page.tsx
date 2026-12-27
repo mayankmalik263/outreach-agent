@@ -1,5 +1,6 @@
-import Dashboard from "./dashboard";
+import Desk from "@/components/desk/desk";
+import "./desk.css";
 
 export default function Home() {
-  return <Dashboard />;
+  return <Desk />;
 }

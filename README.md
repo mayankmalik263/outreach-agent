@@ -81,10 +81,14 @@ Claude **cannot** approve or send. The MCP tools stop at `save_draft`. Only the 
 | 📧 | **Verified email waterfall** | Cheapest provider first: QuickEnrich, then Enrow, then Apollo match. Free-mail addresses and addresses on another company's domain are rejected. |
 | 🧠 | **Problem-first personalization** | `scan_business` collects public evidence about one business. Claude names one repeated manual task in a problem card, and the server rejects any quote that is not word for word in the saved source. Each email is about that one task. |
 | 🧾 | **Draft checks** | `save_draft` blocks sales drafts with no problem card, no opt-out line, or more than 1 link, and warns about length, banned phrases, and unused evidence. |
-| 🔁 | **Follow-ups in the same thread** | One short follow-up after 4 working days, sent as a reply in the same Gmail thread (`In-Reply-To` and `References`). It counts toward the daily cap. |
+| 🔁 | **Follow-up sequence** | Up to 3 short follow-ups in the same Gmail thread (`In-Reply-To` and `References`). You set the working days for each one in the desk. You approve each one, a reply or a deal move stops the sequence, and each one counts toward the daily cap. |
 | 📬 | **Reply check** | Reads only the senders of each sent thread (`gmail.metadata`). A reply marks the lead "replied" and cancels its follow-up. A bounce marks it "failed". |
 | 🎁 | **Free sample pages** | `save_sample` publishes a small result made from public data at `/s/<slug>`. The dashboard shows the view count (your own visits do not count). |
-| 💬 | **In-app chat** | `/chat` runs Claude Code on your computer with only the outreach tools. Results show as cards (leads, problem cards, draft previews). Chats are saved and continue. |
+| 💬 | **Chat next to the sheet** | The chat along the bottom of the desk runs Claude Code on your computer with only the outreach tools. New leads and drafts appear in the sheet while it works. Tick leads to ask about only those leads. |
+| 📋 | **Live lead sheet** | All leads in one sheet that refreshes every 5 seconds: edit in place, search, sort, filters, tags, saved views, bulk actions, CSV import and export for Excel. |
+| ↩️ | **Activity and undo** | Each change by you or Claude is in one list with an Undo button. Undo never approves an email and never touches a sent one. |
+| ⌨️ | **Fast review** | One draft at a time with its evidence and checks. Keys: `A` approve, `S` skip, `E` edit, `R` ask for a rewrite. |
+| 📅 | **Calendar, deals, templates** | See and move the day of each approved email, move leads from Contacted to Won, and fill saved email templates. |
 | 📊 | **Stats** | Reply rate by campaign, by problem category, and by confidence. |
 | 🗂️ | **Campaigns as Markdown** | `config/profile.md` (your facts and core pitch), `config/rules.md`, and `config/campaigns/*.md`. Claude reads them before it writes. |
 | ✅ | **One-click approve & send** | The email goes out within about a minute. "Cancel send" stops it before it goes. |
@@ -114,7 +118,7 @@ flowchart LR
         P[proxy.ts<br/>owner session]
         MCP["/api/mcp<br/>Streamable HTTP"]
         OA["OAuth 2.1 server<br/>/api/oauth/*"]
-        D[Dashboard<br/>+ /api/leads]
+        D[Daily desk<br/>+ /api/desk]
         Q["/api/queue/tick"]
         T[mcp-tools.ts<br/>21 tools]
     end
@@ -144,7 +148,7 @@ flowchart LR
 sequenceDiagram
     actor You
     participant Dash as Dashboard
-    participant API as /api/leads/[id]
+    participant API as /api/desk
     participant DB as Supabase
     participant Q as processQueue()
     participant G as Gmail API
@@ -256,14 +260,14 @@ outreach-agent/
 │   ├── migrations/002_deploy.sql  # Queue (claim_next_lead) + OAuth tables
 │   ├── migrations/003_problems.sql # Evidence, problem cards, follow-ups, samples
 │   ├── migrations/004_chat.sql     # Chat threads and messages
+│   ├── migrations/005_daily_desk.sql # Tags, notes, deals, templates, views, activity, sequence
 │   └── cron.sql                # pg_cron job that calls the queue every minute
 └── src/
     ├── proxy.ts                # Owner-only route protection
     ├── app/
-    │   ├── dashboard.tsx       # Review, edit, approve
+    │   ├── page.tsx · desk.css # The desk
     │   ├── login/              # Sign in with Google
     │   ├── s/[slug]/           # Public free sample page (view count)
-    │   ├── chat/               # In-app chat: page, tool cards
     │   ├── oauth/authorize/    # Consent page for the Claude connector
     │   └── api/
     │       ├── mcp/            # Remote MCP endpoint (Bearer token)
@@ -271,12 +275,13 @@ outreach-agent/
     │       ├── well-known/     # OAuth discovery (served at /.well-known/*)
     │       ├── auth/           # owner sign-in + Gmail connection, callback, sign-out
     │       ├── queue/tick/     # sends at most one approved email
-    │       ├── leads/[id]/     # detail, edit, approve, skip, wrong problem
-    │       ├── followups/[id]/ # edit, approve, cancel a follow-up
+    │       ├── desk/           # every owner action: edit, approve, move, tag, import, undo
+    │       ├── leads/[id]/     # detail of one lead: evidence, checks, history
     │       ├── sending/        # pause and resume the queue (owner only)
     │       ├── replies/        # run the reply check
     │       ├── chat/           # chat turn (NDJSON stream), list, open, delete
-    │       └── state/          # dashboard data
+    │       └── state/          # live data of the desk
+    ├── components/desk/        # Sheet, Review, Calendar, Deals, Follow-ups, Templates, Results, chat
     └── lib/
         ├── mcp-tools.ts        # The 21 tools (shared by both MCP transports)
         ├── leads.ts            # Search, email waterfall, research
@@ -292,6 +297,9 @@ outreach-agent/
         ├── sender.ts           # Queue, daily cap, pause, bounce stop, follow-ups, reply check
         ├── window.ts           # Send window in the recipient's time zone
         ├── gate.ts             # Last check before an email leaves, do-not-contact list
+        ├── desk.ts · stages.ts # Owner actions, one stage per lead
+        ├── activity.ts · tracker.ts # Change list and undo
+        ├── plan.ts · csv.ts · template.ts # Send calendar, Excel files, email templates
         ├── removed.ts          # Remove old leads from the lists, and put them back
         ├── signals.ts          # Free facts from page HTML, published emails
         ├── sitecheck.ts        # Plain reader for public websites
@@ -354,8 +362,9 @@ In the Supabase **SQL Editor**, run these files in this order:
 2. `supabase/migrations/002_deploy.sql`
 3. `supabase/migrations/003_problems.sql`
 4. `supabase/migrations/004_chat.sql` (the in-app chat)
+5. `supabase/migrations/005_daily_desk.sql` (tags, notes, deals, templates, saved views, activity and undo)
 
-Then check files 1 to 3 with `npx tsx scripts/check-db.mts`. Open `/chat` to check file 4.
+Then check files 1 to 3 with `npx tsx scripts/check-db.mts`. Open the desk to check files 4 and 5: it shows a notice when file 5 is missing.
 
 ### 4. Google Cloud
 
@@ -417,7 +426,7 @@ Start Claude Code in the project folder. It reads `.mcp.json` and runs the local
 
 ### In the app: the chat page
 
-Open **http://localhost:3001/chat** (or click **Chat** in the top bar). Write what you want: "find 10 recruiting agencies in Manchester", "scan them", "draft emails". Claude answers in the page, and each tool result shows as a card: lead tables, problem cards, and draft previews. Chats are saved, and each chat continues the same Claude Code session.
+Open **http://localhost:3001**. The chat is along the bottom of the desk. Write what you want: "find 10 recruiting agencies in Manchester", "scan them", "draft emails". Claude answers in the page, and each tool result shows as a card: lead tables, problem cards, and draft previews. Chats are saved, and each chat continues the same Claude Code session.
 
 How it works:
 - `/api/chat` runs one Claude Code turn with the **Claude Agent SDK**, on this computer, with your own Claude login. The app has no API key.
@@ -484,7 +493,8 @@ npm run build
 
 ## 🗺️ Roadmap
 
-- [x] Follow-up after 4 working days, in the same thread
+- [x] Follow-up sequence, in the same thread
+- [x] Daily desk: live lead sheet with the chat, activity and undo, calendar, deals, templates
 - [x] Reply detection (marks leads as replied automatically)
 - [x] Problem-first emails with checked evidence
 - [x] In-app chat

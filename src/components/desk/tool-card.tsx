@@ -1,7 +1,6 @@
 "use client";
 // One card per tool call in the chat: a plain view of what Claude did and what came back.
 /* eslint-disable @typescript-eslint/no-explicit-any -- tool results are JSON from the MCP tools; fields are checked at use. */
-import Link from "next/link";
 import { useState } from "react";
 import type { ChatTool } from "@/lib/chat";
 import { chipBase, CONFIDENCE, Icon } from "@/components/notebook";
@@ -199,9 +198,6 @@ function Body({ tool }: { tool: ChatTool }) {
           <pre className="mt-2 whitespace-pre-wrap font-sans text-sm leading-relaxed">{input.body}</pre>
           <p className="mt-2 font-mono text-xs text-muted">{r?.words} words{r?.problem ? ` · about: ${r.problem}` : ""}</p>
           <Warnings list={r?.warnings} />
-          <Link href="/" className="mt-2 inline-block text-sm font-medium underline">
-            Review and approve in the dashboard
-          </Link>
         </div>
       );
     case "save_followup":
@@ -209,9 +205,6 @@ function Body({ tool }: { tool: ChatTool }) {
         <div className="text-sm">
           <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed">{input.body}</pre>
           <Warnings list={r?.warnings} />
-          <Link href="/" className="mt-2 inline-block text-sm font-medium underline">
-            Review in the Follow-ups tab
-          </Link>
         </div>
       );
     case "save_sample":
@@ -226,7 +219,7 @@ function Body({ tool }: { tool: ChatTool }) {
     case "remove_leads":
       return (
         <p className="text-sm">
-          Removed {r?.removed ?? 0} leads ({r?.approved_cancelled ?? 0} were approved) and {r?.followups_cancelled ?? 0} follow-ups. Sent emails stay. To undo it, open Skipped / failed in Review.
+          Removed {r?.removed ?? 0} leads ({r?.approved_cancelled ?? 0} were approved) and {r?.followups_cancelled ?? 0} follow-ups. Sent emails stay. To undo it, open Activity.
         </p>
       );
     case "skip_lead":
@@ -248,7 +241,7 @@ function Body({ tool }: { tool: ChatTool }) {
         <ul className="text-sm">
           {(Array.isArray(r) ? r : (r?.leads ?? [])).map((l: any) => (
             <li key={l.id}>
-              {l.name} · {l.company} · {l.working_days_since_sent} working days
+              {l.name} · {l.company} · {l.working_days_since_last_email ?? l.working_days_since_sent} working days
             </li>
           ))}
         </ul>
@@ -276,10 +269,11 @@ function inputLine(tool: ChatTool): string | null {
 // Cards that are useful at a glance start open. Long text (brief, evidence) starts closed.
 const OPEN_BY_DEFAULT = new Set(["find_leads", "find_businesses", "check_sites", "search_web", "add_leads", "find_emails", "list_leads", "save_problems", "save_draft", "save_followup", "save_sample", "check_replies", "get_stats", "list_due_followups", "skip_lead", "remove_leads"]);
 
-export function ToolCard({ tool, step }: { tool: ChatTool; step: number }) {
+// compact: closed at first, because the sheet next to the chat already shows the result.
+export function ToolCard({ tool, step, compact }: { tool: ChatTool; step: number; compact?: boolean }) {
   const running = tool.ok === undefined;
   const [open, setOpen] = useState<boolean | null>(null);
-  const isOpen = open ?? (!running && (tool.ok === false || OPEN_BY_DEFAULT.has(tool.name)));
+  const isOpen = open ?? (!running && (tool.ok === false || (!compact && OPEN_BY_DEFAULT.has(tool.name))));
   const [runLabel, doneLabel] = LABEL[tool.name] ?? [`Running ${tool.name}`, tool.name];
   const line = inputLine(tool);
   return (

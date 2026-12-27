@@ -1,8 +1,6 @@
-import type { Metadata } from "next";
-import Chat from "./chat";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "Chat · Outreach Agent" };
-
+// The chat is part of the desk now. Old links and bookmarks still work.
 export default function ChatPage() {
-  return <Chat />;
+  redirect("/");
 }

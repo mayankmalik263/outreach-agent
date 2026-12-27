@@ -1,5 +1,6 @@
-// Follow-ups: one short note in the same Gmail thread, a few working days after the first email.
+// Follow-ups: up to three short notes in the same Gmail thread, a few working days apart (sequence_steps).
 import { db, getLead, type Followup, type Lead } from "./db";
+import { record } from "./tracker";
 import { checkFollowup } from "./style";
 
 // Counts Monday–Friday days between two dates.
@@ -14,32 +15,53 @@ export function workingDaysBetween(from: Date, to: Date): number {
   return days;
 }
 
-// Sent leads with no reply and no follow-up yet, sent at least `days` working days ago.
-export async function dueFollowups(days = 4): Promise<Array<Lead & { working_days: number }>> {
-  const [{ data: leads, error }, { data: fus }] = await Promise.all([
+export type Step = { step: number; days: number; enabled: boolean };
+
+// The steps that are on, in order. Before migration 005 there is one follow-up after 4 working days.
+export async function loadSteps(): Promise<Step[]> {
+  const { data, error } = await db().from("sequence_steps").select("*").order("step");
+  return error || !data?.length ? [{ step: 1, days: 4, enabled: true }] : (data as Step[]);
+}
+
+export type DueLead = Lead & { working_days: number; followup_number: number };
+
+// Sent leads with no reply and no open follow-up, where the next step of the sequence is due.
+// `days` replaces the wait before the first follow-up.
+export async function dueFollowups(days?: number): Promise<DueLead[]> {
+  const [{ data: leads, error }, { data: fus }, steps] = await Promise.all([
     db().from("leads").select("*").eq("status", "sent").not("gmail_thread_id", "is", null).order("sent_at"),
-    db().from("followups").select("lead_id, status"),
+    db().from("followups").select("lead_id, status, sent_at, updated_at"),
+    loadSteps(),
   ]);
   if (error) throw new Error(error.message);
-  const has = new Set((fus ?? []).filter((f) => f.status !== "cancelled" && f.status !== "failed").map((f) => f.lead_id));
+  const on = steps.filter((s) => s.enabled);
   const today = new Date();
-  return (leads as Lead[])
-    .filter((l) => l.sent_at && !has.has(l.id))
-    .map((l) => ({ ...l, working_days: workingDaysBetween(new Date(l.sent_at!), today) }))
-    .filter((l) => l.working_days >= days);
+  return (leads as Lead[]).flatMap((l) => {
+    const own = (fus ?? []).filter((f) => f.lead_id === l.id);
+    if (!l.sent_at || l.deal_stage || own.some((f) => ["drafted", "approved", "sending"].includes(f.status))) return [];
+    // A follow-up that you dropped uses its step too, so it does not come back the same day.
+    const done = own.filter((f) => f.status === "sent" || f.status === "cancelled");
+    const next = on[done.length];
+    if (!next) return [];
+    const last = [l.sent_at, ...done.map((f) => (f.sent_at ?? f.updated_at) as string)].sort().at(-1)!;
+    const working_days = workingDaysBetween(new Date(last), today);
+    return working_days >= (done.length ? next.days : days ?? next.days) ? [{ ...l, working_days, followup_number: done.length + 1 }] : [];
+  });
 }
 
 export async function saveFollowup(leadId: string, body: string): Promise<{ followup: Followup; warnings: string[] }> {
   const lead = await getLead(leadId);
   if (lead.status !== "sent") throw new Error(`Lead status is ${lead.status}. Only sent leads with no reply get a follow-up.`);
   if (!lead.gmail_thread_id) throw new Error("The first email has no Gmail thread ID.");
-  const { data: done } = await db().from("followups").select("id").eq("lead_id", leadId).eq("status", "sent").limit(1);
-  if (done?.length) throw new Error("This lead already got a follow-up. The rules allow one.");
+  const { data: done } = await db().from("followups").select("id").eq("lead_id", leadId).eq("status", "sent");
+  const allowed = (await loadSteps()).filter((x) => x.enabled).length;
+  if ((done?.length ?? 0) >= allowed) throw new Error(`This lead already got ${done?.length ?? 0} follow-up(s). The sequence allows ${allowed}.`);
   const check = checkFollowup(body);
   if (check.errors.length) throw new Error(check.errors.join(" "));
   // Replace an open draft, if there is one.
   await db().from("followups").delete().eq("lead_id", leadId).eq("status", "drafted");
   const { data, error } = await db().from("followups").insert({ lead_id: leadId, body: body.trim() }).select("*").single();
   if (error) throw new Error(`Could not save the follow-up: ${error.message}`);
+  record({ table: "followups", id: data.id, before: null, after: { status: data.status } });
   return { followup: data as Followup, warnings: check.warnings };
 }

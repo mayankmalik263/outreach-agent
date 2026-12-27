@@ -1,3 +1,4 @@
+import { note } from "./activity";
 import { campaignName, db, getLead, type Followup, type Lead } from "./db";
 import { dailyCap } from "./env";
 import { blockedBy, gateText, loadBlocklist, type Blocklist } from "./gate";
@@ -5,9 +6,9 @@ import { canReadMetadata, gmailReady, connectedGmail, sendEmail, threadMessages 
 import { isSales } from "./style";
 import { appTimeZone, nextOpen, recipientZone, windowOpen } from "./window";
 
-function startOfToday(): string {
+// Midnight (in APP_TZ) of the day that holds `now`.
+export function startOfDay(now = new Date()): string {
   const tz = appTimeZone();
-  const now = new Date();
   const date = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
   const offset =
     new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "longOffset" })
@@ -25,7 +26,7 @@ export async function sentToday(): Promise<number> {
   const { count } = await db()
     .from("leads")
     .select("id", { count: "exact", head: true })
-    .gte("sent_at", startOfToday());
+    .gte("sent_at", startOfDay());
   return count ?? 0;
 }
 
@@ -40,16 +41,19 @@ export type QueueStatus = {
 
 export async function queueStatus(): Promise<QueueStatus> {
   const [leads, followups, { data }, paused] = await Promise.all([
-    db().from("leads").select("location, domain").eq("status", "approved"),
+    db().from("leads").select("*").eq("status", "approved"),
     db().from("followups").select("lead_id").eq("status", "approved"),
     db().from("app_state").select("value").eq("key", "next_send_at").maybeSingle(),
     pauseReason(),
   ]);
   const ids = (followups.data ?? []).map((f) => f.lead_id as string);
   const { data: parents } = ids.length ? await db().from("leads").select("location, domain").in("id", ids) : { data: [] };
-  const targets = [...(leads.data ?? []), ...(parents ?? [])];
-  const closed = targets.map((l) => recipientZone(l.location, l.domain)).filter((z) => !windowOpen(z));
-  const opens = closed.map((z) => nextOpen(z)?.getTime()).filter((t): t is number => t !== undefined);
+  type Target = Pick<Lead, "location" | "domain" | "send_after">;
+  const targets = [...(leads.data ?? []), ...(parents ?? [])] as Target[];
+  // The first moment for each email: now, or the day that you chose in the calendar.
+  const from = (l: Target) => new Date(Math.max(Date.now(), Date.parse(l.send_after ?? "") || 0));
+  const closed = targets.filter((l) => from(l).getTime() > Date.now() || !windowOpen(recipientZone(l.location, l.domain)));
+  const opens = closed.map((l) => (nextOpen(recipientZone(l.location, l.domain), from(l)) ?? from(l)).getTime()).filter((t): t is number => t !== undefined);
   return {
     waiting: targets.length,
     nextSendAt: (data?.value as string) ?? null,
@@ -201,6 +205,7 @@ async function nextLead(blocklist: Blocklist): Promise<Lead | null> {
     .limit(200);
   if (error) throw new Error(`Queue error: ${error.message}`);
   for (const lead of data as Lead[]) {
+    if (lead.send_after && Date.parse(lead.send_after) > Date.now()) continue; // Moved to a later day in the calendar.
     const blocked = blockedBy(blocklist, lead.email, lead.domain);
     const errors = blocked ? [] : gateText({ sales: isSales(await campaignName(lead.campaign_id)), to: lead.email, subject: lead.subject, body: lead.body });
     if (blocked || errors.length) await rejectLead(lead, blocked, errors);
@@ -220,7 +225,7 @@ async function nextFollowup(blocklist: Blocklist): Promise<Followup | null> {
   if (error) throw new Error(`Queue error: ${error.message}`);
   for (const f of data as Followup[]) {
     const lead = await getLead(f.lead_id);
-    if (lead.status !== "sent") continue;
+    if (lead.status !== "sent" || lead.deal_stage) continue;
     const blocked = blockedBy(blocklist, lead.email, lead.domain);
     const errors = blocked
       ? []
@@ -244,8 +249,12 @@ export async function processQueue(): Promise<{ sent: Lead | null; failed: Lead 
   // Without a working connection, approved emails stay approved and go out after the owner connects again.
   if (!(await gmailReady())) return nothing;
   if (!(await claimSlot())) return nothing;
-  if (lead) return (await claimRow("leads", lead.id, lead.updated_at)) ? sendFirst(lead) : nothing;
-  return (await claimRow("followups", followup!.id, followup!.updated_at)) ? sendFollowup(followup!) : nothing;
+  const claimed = lead ? await claimRow("leads", lead.id, lead.updated_at) : await claimRow("followups", followup!.id, followup!.updated_at);
+  if (!claimed) return nothing;
+  const out = lead ? await sendFirst(lead) : await sendFollowup(followup!);
+  const who = out.sent ?? out.failed;
+  if (who) await note("app", `${out.sent ? "Sent" : "Could not send"} the ${lead ? "email" : "follow-up"} to ${who.company || who.full_name}`);
+  return out;
 }
 
 // ---- Reply check (needs gmail.metadata) ----------------------------------------------
@@ -288,6 +297,7 @@ export async function checkReplies(limit = 60): Promise<ReplyCheck> {
       }
       await db().from("leads").update({ ...patch, updated_at: now() }).eq("id", lead.id);
       if (reply || bounce) {
+        await note("app", reply ? `${lead.company || lead.full_name} replied` : `The email to ${lead.company || lead.full_name} bounced`);
         await db()
           .from("followups")
           .update({ status: "cancelled", updated_at: now() })
