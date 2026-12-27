@@ -74,6 +74,9 @@ type State = {
   ownerInitials?: string | null;
   queueWaiting: number;
   nextSendAt: string | null;
+  outsideWindow: number;
+  windowOpensAt: string | null;
+  paused: string | null;
   error?: string;
 };
 
@@ -205,6 +208,15 @@ export default function Dashboard() {
     }
   }
 
+  async function setPaused(paused: boolean) {
+    try {
+      await send("/api/sending", "POST", { paused });
+      setNotice(paused ? "Sending is paused. Approved emails wait." : "Sending is on again.");
+      load();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : String(e));
+    }
+  }
 
   if (!state) {
     return (
@@ -286,6 +298,25 @@ export default function Dashboard() {
             <div className="mt-3 h-3.5 overflow-hidden rounded-full bg-card" role="img" aria-label={`${capShare}% of the daily cap`}>
               <div className="hatch h-full rounded-full bg-mint" style={{ width: `${capShare}%` }} />
             </div>
+            {state.outsideWindow > 0 && !state.paused && (
+              <p className="mt-3 text-sm text-muted">
+                {state.outsideWindow} wait{state.outsideWindow === 1 ? "s" : ""} for office hours at the recipient
+                {state.windowOpensAt && ` · first from ${new Date(state.windowOpensAt).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })} your time`}
+              </p>
+            )}
+            {state.paused ? (
+              <div role="status" className="mt-3 rounded-[20px] bg-card px-4 py-3 text-sm">
+                <p className="font-medium text-warn">Sending is stopped</p>
+                <p className="mt-1">{state.paused}</p>
+                <button onClick={() => void setPaused(false)} className={`${btn} mt-2`}>
+                  Resume sending
+                </button>
+              </div>
+            ) : (
+              <button onClick={() => void setPaused(true)} className={`${btnQuiet} mt-1 -ml-3`}>
+                Pause sending
+              </button>
+            )}
           </div>
 
           <section aria-labelledby="week-title" className="relative rounded-[26px] bg-sun px-5 pt-5 pb-9">
@@ -723,7 +754,7 @@ function LeadCard({
               </button>
             )}
           </div>
-          {lead.status === "drafted" && <p className="mt-2 text-xs text-muted">Approve sends it from Gmail within about a minute. Claude cannot approve or send.</p>}
+          {lead.status === "drafted" && <p className="mt-2 text-xs text-muted">Approve sends it from Gmail in the recipient&apos;s office hours. Claude cannot approve or send.</p>}
           {(lead.sent_at || lead.replied_at || followup) && (
             <p className="mt-3 font-mono text-xs text-muted">
               {lead.sent_at && `sent ${new Date(lead.sent_at).toLocaleString()}`}

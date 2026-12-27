@@ -3,6 +3,7 @@
 // Sources: website pages, tool fingerprints in the home page HTML, recent job posts, and (optional) Maps reviews.
 import { alexandria, mapSite, scrapePage, type MappedLink } from "./firecrawl";
 import { scraplingMarkdown } from "./scrapling";
+import { siteSignals } from "./signals";
 import { db, getLead, LOCKED, updateLead, type Lead, type LeadSource, type SourceKind } from "./db";
 
 const PAGE_WORDS = 600; // per page, in the evidence pack
@@ -187,7 +188,7 @@ async function websiteSources(lead: Lead, maxPages: number, notes: string[]): Pr
     if (SOFT_404.test(excerpt.slice(0, 600))) notes.push(`not found: ${u}`);
     else if (!dup && excerpt.split(/\s+/).length >= 20) out.push({ kind: "page", url: u, title: r.title, excerpt });
     if (i === 0 && r.html) {
-      const fp = fingerprints(r.html);
+      const fp = [...fingerprints(r.html), ...siteSignals(r.html)];
       if (fp.length) out.push({ kind: "stack", url: u, title: "Tools seen in the home page HTML", excerpt: fp.map((f) => `- ${f}`).join("\n") });
     }
   }

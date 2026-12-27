@@ -1,5 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- provider and Google JSON responses are untyped; fields are checked at use. */
 import { alexandria, summarizeSite } from "./firecrawl";
+import { blockedBy, loadBlocklist } from "./gate";
+import { publishedEmailFor } from "./sitecheck";
 import { campaignId, db, getLead, LOCKED, updateLead, type Lead } from "./db";
 
 export type FoundPerson = {
@@ -124,7 +126,7 @@ export async function searchPeople(prompt: string, limit: number): Promise<Found
 }
 
 // Saves new people as leads. Skips anyone already in this campaign,
-// and anyone marked do_not_contact in any campaign.
+// and any person or company on the do-not-contact list.
 export async function saveLeads(campaign: string, people: FoundPerson[]): Promise<Lead[]> {
   const cid = await campaignId(campaign);
   const { data: existing } = await db()
@@ -136,8 +138,9 @@ export async function saveLeads(campaign: string, people: FoundPerson[]): Promis
       .flatMap((l) => [l.linkedin_url, `${l.full_name}|${l.company}`.toLowerCase()])
       .filter(Boolean),
   );
+  const blocklist = await loadBlocklist();
   const fresh = people.filter(
-    (p) => !seen.has(p.linkedin_url) && !seen.has(`${p.full_name}|${p.company}`.toLowerCase()),
+    (p) => !blockedBy(blocklist, null, p.domain) && !seen.has(p.linkedin_url) && !seen.has(`${p.full_name}|${p.company}`.toLowerCase()),
   );
   if (!fresh.length) return [];
   const { data, error } = await db()
@@ -154,13 +157,18 @@ function sameCompany(email: string, domain: string | null): boolean {
   return host === domain || host.endsWith(`.${domain}`) || domain.endsWith(`.${host}`);
 }
 
-// Step 2: find a verified work email. Cheapest provider first; stops at the first hit.
+// Step 2: find a work email. First the address that the company prints for this person on its own site (free),
+// then the verified lookups, cheapest first. It stops at the first hit.
 async function emailWaterfall(lead: Lead): Promise<{ email: string; source: string; patch: Partial<Lead> } | null> {
   const tries: Array<() => Promise<{ email: string; source: string; patch: Partial<Lead> } | null>> = [];
   const first = lead.first_name ?? lead.full_name.split(" ")[0];
   const last = lead.last_name ?? lead.full_name.split(" ").slice(1).join(" ");
 
   if (lead.domain && first && last) {
+    tries.push(async () => {
+      const email = await publishedEmailFor(lead.domain!, first, last);
+      return email ? { email, source: "website", patch: {} } : null;
+    });
     tries.push(async () => {
       const d = await alexandria("quickenrich", "people/email-find", {
         company_url: lead.domain,
@@ -223,17 +231,12 @@ export async function findEmail(leadId: string): Promise<Lead> {
     await updateLead(leadId, { status: "no_email" });
     return getLead(leadId);
   }
-  const { data: blocked } = await db()
-    .from("leads")
-    .select("id")
-    .ilike("email", hit.email)
-    .eq("status", "do_not_contact")
-    .limit(1);
+  const blocked = blockedBy(await loadBlocklist(), hit.email, lead.domain);
   await updateLead(leadId, {
     ...hit.patch,
     email: hit.email,
     email_source: hit.source,
-    status: blocked?.length ? "do_not_contact" : "ready",
+    ...(blocked ? { status: "skipped", error: `On the do-not-contact list: ${blocked}` } : { status: "ready" }),
   });
   return getLead(leadId);
 }

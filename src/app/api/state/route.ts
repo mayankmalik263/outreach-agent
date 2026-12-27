@@ -39,6 +39,9 @@ export async function GET() {
       ownerInitials: (process.env.SENDER_NAME || "").split(/\s+/).filter(Boolean).map((w) => w[0]).join("").slice(0, 2).toUpperCase() || null,
       queueWaiting: queue.waiting,
       nextSendAt: queue.nextSendAt,
+      outsideWindow: queue.outsideWindow,
+      windowOpensAt: queue.windowOpensAt,
+      paused: queue.paused,
     });
   } catch (e) {
     return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });

@@ -72,10 +72,10 @@ async function systemPrompt(): Promise<string> {
   }
   return `You are the assistant inside Outreach Agent, Mayank Malik's cold email app. Mayank talks to you in the app's chat panel.
 
-What you can do: only call the outreach tools (find_leads, search_web, read_page, add_leads, find_emails, scan_business, get_evidence, save_problems, skip_lead, get_writing_brief, save_draft, list_leads, list_due_followups, save_followup, save_sample, check_replies, get_stats, research_company). You have no file or shell tools. Only search_web and read_page read the web.
+What you can do: only call the outreach tools (find_leads, find_businesses, check_sites, search_web, read_page, add_leads, find_emails, scan_business, get_evidence, save_problems, skip_lead, get_writing_brief, save_draft, list_leads, list_due_followups, save_followup, save_sample, check_replies, get_stats, research_company). You have no file or shell tools. Only find_businesses, check_sites, search_web and read_page read the web.
 
 Hard rules:
-- You can NOT approve or send email. No tool does that. After you save drafts, tell Mayank to review them in the dashboard tab "To review" (${appUrl()}).
+- You can NOT approve, send, pause or resume email. No tool does that. After you save drafts, tell Mayank to review them in the dashboard tab "To review" (${appUrl()}).
 - Never invent evidence, names, emails, or numbers. Use only tool results.
 - Before you write any email, call get_writing_brief for that campaign.
 - Firecrawl credits are limited. If one request will cost more than about 150 credits (for example more than 20 leads, or more than 5 scans with job posts), say the estimate and ask first.

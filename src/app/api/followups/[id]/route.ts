@@ -1,7 +1,9 @@
 import { after } from "next/server";
 import { z } from "zod";
-import { db, getLead, type Followup } from "@/lib/db";
+import { campaignName, db, getLead, type Followup } from "@/lib/db";
+import { blockedBy, gateText, loadBlocklist } from "@/lib/gate";
 import { processQueue } from "@/lib/sender";
+import { isSales } from "@/lib/style";
 
 // Dashboard: edit, approve (= send in the same thread), or cancel a follow-up. Claude cannot do this.
 const Patch = z.object({
@@ -22,6 +24,10 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
       if (lead.status !== "sent") {
         return Response.json({ error: `The lead is ${lead.status}. Follow-ups go only to sent leads with no reply.` }, { status: 409 });
       }
+      const blocked = blockedBy(await loadBlocklist(), lead.email, lead.domain);
+      if (blocked) return Response.json({ error: `Not approved: ${blocked} is on the do-not-contact list.` }, { status: 409 });
+      const errors = gateText({ sales: isSales(await campaignName(lead.campaign_id)), to: lead.email, subject: lead.subject, body: patch.body ?? f.body, followup: true });
+      if (errors.length) return Response.json({ error: `Not approved. ${errors.join(" ")}` }, { status: 400 });
     }
     const now = new Date().toISOString();
     const { data: updated, error: upErr } = await db()

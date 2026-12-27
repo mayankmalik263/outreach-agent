@@ -1,11 +1,9 @@
-import { db, getLead, type Followup, type Lead } from "./db";
+import { campaignName, db, getLead, type Followup, type Lead } from "./db";
 import { dailyCap } from "./env";
+import { blockedBy, gateText, loadBlocklist, type Blocklist } from "./gate";
 import { canReadMetadata, connectedGmail, sendEmail, threadMessages } from "./gmail";
-
-// The daily cap resets at midnight in this time zone.
-export function appTimeZone(): string {
-  return process.env.APP_TZ || "Asia/Kolkata";
-}
+import { isSales } from "./style";
+import { appTimeZone, nextOpen, recipientZone, windowOpen } from "./window";
 
 function startOfToday(): string {
   const tz = appTimeZone();
@@ -31,13 +29,70 @@ export async function sentToday(): Promise<number> {
   return count ?? 0;
 }
 
-export async function queueStatus(): Promise<{ waiting: number; nextSendAt: string | null }> {
-  const [{ count }, followups, { data }] = await Promise.all([
-    db().from("leads").select("id", { count: "exact", head: true }).eq("status", "approved"),
-    db().from("followups").select("id", { count: "exact", head: true }).eq("status", "approved"),
+export type QueueStatus = {
+  waiting: number;
+  nextSendAt: string | null;
+  // Approved emails that wait for office hours, and when the first of them can go.
+  outsideWindow: number;
+  windowOpensAt: string | null;
+  paused: string | null;
+};
+
+export async function queueStatus(): Promise<QueueStatus> {
+  const [leads, followups, { data }, paused] = await Promise.all([
+    db().from("leads").select("location, domain").eq("status", "approved"),
+    db().from("followups").select("lead_id").eq("status", "approved"),
     db().from("app_state").select("value").eq("key", "next_send_at").maybeSingle(),
+    pauseReason(),
   ]);
-  return { waiting: (count ?? 0) + (followups.count ?? 0), nextSendAt: (data?.value as string) ?? null };
+  const ids = (followups.data ?? []).map((f) => f.lead_id as string);
+  const { data: parents } = ids.length ? await db().from("leads").select("location, domain").in("id", ids) : { data: [] };
+  const targets = [...(leads.data ?? []), ...(parents ?? [])];
+  const closed = targets.map((l) => recipientZone(l.location, l.domain)).filter((z) => !windowOpen(z));
+  const opens = closed.map((z) => nextOpen(z)?.getTime()).filter((t): t is number => t !== undefined);
+  return {
+    waiting: targets.length,
+    nextSendAt: (data?.value as string) ?? null,
+    outsideWindow: closed.length,
+    windowOpensAt: opens.length ? new Date(Math.min(...opens)).toISOString() : null,
+    paused,
+  };
+}
+
+// ---- Pause and bounce stop ------------------------------------------------------------
+
+const MAX_BOUNCE_RATE = 0.05;
+const MIN_BOUNCES = 3; // one or two bad addresses are not a pattern
+
+// Why sending is stopped, or null. A high bounce rate harms the Gmail account, so it stops the queue
+// until Mayank clicks Resume. Resume starts the bounce count again.
+export async function pauseReason(): Promise<string | null> {
+  const { data: rows, error } = await db().from("app_state").select("key, value").in("key", ["sending_paused_at", "sending_resumed_at"]);
+  if (error) throw new Error(`Could not read the sending state: ${error.message}`);
+  const state = new Map((rows ?? []).map((r) => [r.key as string, r.value as string]));
+  if (state.has("sending_paused_at")) return "You paused sending.";
+  const { data, error: e2 } = await db()
+    .from("leads")
+    .select("status, error")
+    .gt("sent_at", state.get("sending_resumed_at") ?? "1970-01-01T00:00:00Z")
+    .order("sent_at", { ascending: false })
+    .limit(50);
+  if (e2) throw new Error(`Could not read the bounce rate: ${e2.message}`);
+  const sent = (data ?? []).length;
+  const bounced = (data ?? []).filter((l) => l.status === "failed" && /^Bounced/.test(l.error ?? "")).length;
+  if (bounced < MIN_BOUNCES || bounced / sent <= MAX_BOUNCE_RATE) return null;
+  return `${bounced} of the last ${sent} emails bounced. Check the addresses before you resume.`;
+}
+
+export async function setPaused(paused: boolean): Promise<void> {
+  const write = paused
+    ? await db().from("app_state").upsert({ key: "sending_paused_at", value: now() })
+    : await db().from("app_state").upsert({ key: "sending_resumed_at", value: now() });
+  if (write.error) throw new Error(write.error.message);
+  if (!paused) {
+    const { error } = await db().from("app_state").delete().eq("key", "sending_paused_at");
+    if (error) throw new Error(error.message);
+  }
 }
 
 const now = () => new Date().toISOString();
@@ -98,19 +153,97 @@ async function sendFollowup(f: Followup): Promise<{ sent: Lead | null; failed: L
   }
 }
 
-// Sends at most ONE approved email (a first email first, else a follow-up), if the spacing time
-// has passed and the daily cap allows it. The database functions claim rows atomically,
-// so cron and the dashboard never double-send. Call it often (cron every minute, on approve, open dashboard).
-export async function processQueue(): Promise<{ sent: Lead | null; failed: Lead | null }> {
-  const { data, error } = await db().rpc("claim_next_lead", { p_cap: dailyCap(), p_tz: appTimeZone() });
+// Takes the send slot, if the spacing time has passed. The database updates the row only once,
+// so two callers (cron and dashboard) can never both get the same slot.
+async function claimSlot(): Promise<boolean> {
+  const next = new Date(Date.now() + (45 + Math.floor(Math.random() * 46)) * 1000).toISOString();
+  const { data, error } = await db().from("app_state").update({ value: next }).eq("key", "next_send_at").lte("value", now()).select("key");
   if (error) throw new Error(`Queue error: ${error.message}. Did you run supabase/migrations/002_deploy.sql?`);
-  const lead = (data as Lead[] | null)?.[0];
-  if (lead) return sendFirst(lead);
+  return Boolean(data?.length);
+}
 
-  const fu = await db().rpc("claim_next_followup", { p_cap: dailyCap(), p_tz: appTimeZone() });
-  const followup = (fu.data as Followup[] | null)?.[0];
-  if (followup) return sendFollowup(followup);
-  return { sent: null, failed: null };
+// Moves one row from approved to sending. Returns false if it was cancelled or changed in the meantime.
+async function claimRow(table: "leads" | "followups", id: string, updatedAt: string): Promise<boolean> {
+  const { data, error } = await db()
+    .from(table)
+    .update({ status: "sending", updated_at: now() })
+    .eq("id", id)
+    .eq("status", "approved")
+    .eq("updated_at", updatedAt)
+    .select("id");
+  if (error) throw new Error(`Queue error: ${error.message}`);
+  return Boolean(data?.length);
+}
+
+async function rejectLead(lead: Lead, blocked: string | null, errors: string[]) {
+  // A blocked lead is skipped. An email with an error goes back to review, so Mayank can fix it.
+  const patch = blocked
+    ? { status: "skipped", error: `On the do-not-contact list: ${blocked}` }
+    : { status: "drafted", error: `Not sent. ${errors.join(" ")}` };
+  await db().from("leads").update({ ...patch, updated_at: now() }).eq("id", lead.id).eq("status", "approved");
+}
+
+async function rejectFollowup(f: Followup, blocked: string | null, errors: string[]) {
+  const patch = blocked
+    ? { status: "cancelled", error: `On the do-not-contact list: ${blocked}` }
+    : { status: "drafted", error: `Not sent. ${errors.join(" ")}` };
+  await db().from("followups").update({ ...patch, updated_at: now() }).eq("id", f.id).eq("status", "approved");
+}
+
+// The oldest approved first email that passes the gate and whose send window is open.
+async function nextLead(blocklist: Blocklist): Promise<Lead | null> {
+  const { data, error } = await db()
+    .from("leads")
+    .select("*")
+    .eq("status", "approved")
+    .order("approved_at", { ascending: true, nullsFirst: true })
+    .order("updated_at", { ascending: true })
+    .limit(200);
+  if (error) throw new Error(`Queue error: ${error.message}`);
+  for (const lead of data as Lead[]) {
+    const blocked = blockedBy(blocklist, lead.email, lead.domain);
+    const errors = blocked ? [] : gateText({ sales: isSales(await campaignName(lead.campaign_id)), to: lead.email, subject: lead.subject, body: lead.body });
+    if (blocked || errors.length) await rejectLead(lead, blocked, errors);
+    else if (windowOpen(recipientZone(lead.location, lead.domain))) return lead;
+  }
+  return null;
+}
+
+// The oldest approved follow-up, only for a lead that was sent and has not replied or opted out.
+async function nextFollowup(blocklist: Blocklist): Promise<Followup | null> {
+  const { data, error } = await db()
+    .from("followups")
+    .select("*")
+    .eq("status", "approved")
+    .order("approved_at", { ascending: true, nullsFirst: true })
+    .limit(200);
+  if (error) throw new Error(`Queue error: ${error.message}`);
+  for (const f of data as Followup[]) {
+    const lead = await getLead(f.lead_id);
+    if (lead.status !== "sent") continue;
+    const blocked = blockedBy(blocklist, lead.email, lead.domain);
+    const errors = blocked
+      ? []
+      : gateText({ sales: isSales(await campaignName(lead.campaign_id)), to: lead.email, subject: lead.subject, body: f.body, followup: true });
+    if (blocked || errors.length) await rejectFollowup(f, blocked, errors);
+    else if (windowOpen(recipientZone(lead.location, lead.domain))) return f;
+  }
+  return null;
+}
+
+// Sends at most ONE approved email (a first email first, else a follow-up). It sends only when sending is
+// not paused, the daily cap allows it, the recipient's send window is open, and the spacing time has passed.
+// Call it often (cron every minute, on approve, open dashboard).
+export async function processQueue(): Promise<{ sent: Lead | null; failed: Lead | null }> {
+  const nothing = { sent: null, failed: null };
+  if ((await pauseReason()) || (await sentToday()) >= dailyCap()) return nothing;
+  const blocklist = await loadBlocklist();
+  const lead = await nextLead(blocklist);
+  const followup = lead ? null : await nextFollowup(blocklist);
+  if (!lead && !followup) return nothing;
+  if (!(await claimSlot())) return nothing;
+  if (lead) return (await claimRow("leads", lead.id, lead.updated_at)) ? sendFirst(lead) : nothing;
+  return (await claimRow("followups", followup!.id, followup!.updated_at)) ? sendFollowup(followup!) : nothing;
 }
 
 // ---- Reply check (needs gmail.metadata) ----------------------------------------------

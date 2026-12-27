@@ -14,12 +14,14 @@ Use the `outreach-agent` MCP tools. You never approve or send. Mayank approves i
 
 ## Steps
 
-1. **Status.** `list_leads` (campaign `ai-automation`, limit 50). Note `sent_today`, `daily_cap`, and leads with a `note` from Mayank (for example "wrong problem"). Fix those first: rewrite about the next card, or rescan.
+1. **Status.** `list_leads` (campaign `ai-automation`, limit 50). If it shows `sending_stopped`, put the reason first in the summary. Note `sent_today`, `daily_cap`, and leads with a `note` from Mayank (for example "wrong problem"). Fix those first: rewrite about the next card, or rescan.
 2. **Replies.** `check_replies`. If it says Gmail needs a reconnect, say so in the summary and go on.
 3. **Follow-ups.** `list_due_followups` (days 4). For each lead: one follow-up with `save_followup`, 30–80 words, with ONE new thing (the sample link from `save_sample`, a second quote, or a short example output). Follow-ups count toward the 10.
 4. **Brief.** `get_writing_brief` (campaign `ai-automation`). Read the rules, the playbook for the segment, and the examples.
 5. **Leads.** `find_leads` with a specific prompt, limit 20–25. Example: "founders or directors of recruitment agencies with 1-10 employees in Manchester, UK".
    - If `find_leads` finds no one or fails (for example, Apollo terms not accepted), use the web route: `search_web` (for example "independent recruitment agency Leeds founder director", limit 15), then `read_page` on About or Team pages when the excerpt has no full name, then `add_leads` with one owner, founder, or director per company (full name and the company's own domain). Skip job boards and agencies with more than 50 people.
+   - For local businesses (dentists, clinics, salons, gyms, recruiters, and more), `find_businesses` is free. It gives companies, not people: read the website for the owner's full name, then `add_leads`.
+   - Before you spend credits, run `check_sites` on the new domains (free, max 20 per call). Keep the companies whose site shows a sign of the problem. A sign from `check_sites` is a clue, not evidence for an email.
 6. **Emails.** `find_emails` for all new leads (max 25 per call). Drop leads with no email.
 7. **Scan.** For each lead with an email, `scan_business` (jobs 3; `reviews: true` only for local businesses). Do at most 15 scans per batch.
 8. **Problems.** Read each evidence pack. Apply the 4-point test from `rules.md`. Then:

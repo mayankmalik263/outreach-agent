@@ -7,7 +7,7 @@ These rules protect your Gmail account and your name. Follow all of them on ever
 - **Daily cap:** 10 emails per day, all campaigns together (`DAILY_CAP=10`). Follow-ups count toward the cap.
 - **Batch approval:** Save each email with `save_draft`. Mayank reviews and approves each one in the dashboard. Only approved emails can be sent.
 - **Spacing:** The app waits 45–90 seconds between emails. Do not work around it.
-- **Send window:** Send on weekdays, 9:00–17:00 in the recipient's time zone.
+- **Send window:** Send on weekdays, 9:00–17:00 in the recipient's time zone. The queue enforces this (`SEND_WINDOW`): an email approved outside these hours waits.
 
 ## Lead quality
 

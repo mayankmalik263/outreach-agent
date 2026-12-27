@@ -9,6 +9,8 @@ import { chipBase, CONFIDENCE, Icon } from "@/components/notebook";
 const LABEL: Record<string, [running: string, done: string]> = {
   get_writing_brief: ["Reading the writing brief", "Read the writing brief"],
   find_leads: ["Searching for people", "Searched for people"],
+  find_businesses: ["Searching the map for businesses", "Searched the map for businesses"],
+  check_sites: ["Checking the websites", "Checked the websites"],
   search_web: ["Searching the web", "Searched the web"],
   read_page: ["Reading the page", "Read the page"],
   add_leads: ["Adding leads", "Added leads"],
@@ -114,6 +116,41 @@ function Body({ tool }: { tool: ChatTool }) {
           <LeadsTable leads={r?.leads ?? []} />
         </>
       );
+    case "find_businesses":
+      return (
+        <>
+          <p className="mb-2 font-mono text-xs text-muted">
+            Found {r?.found ?? 0} · already known {r?.already_known ?? 0} · {r?.source}
+          </p>
+          <ul className="space-y-1.5 text-sm">
+            {(r?.businesses ?? []).map((b: any, i: number) => (
+              <li key={`${b.name}-${i}`}>
+                {b.name}
+                <span className="ml-2 text-xs text-muted">{[b.domain ?? "no website on the map", b.phone, b.address].filter(Boolean).join(" · ")}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      );
+    case "check_sites":
+      return (
+        <ul className="space-y-3 text-sm">
+          {(Array.isArray(r) ? r : []).map((s: any) => (
+            <li key={s.domain}>
+              <p className="font-medium">{s.domain}</p>
+              {s.loaded ? (
+                <ul className="list-disc pl-5 text-xs text-muted">
+                  {[...s.signals, ...(s.emails.length ? [`Emails on the page: ${s.emails.join(", ")}`] : [])].map((x: string) => (
+                    <li key={x}>{x}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-warn">{s.error ?? "The website did not load."}</p>
+              )}
+            </li>
+          ))}
+        </ul>
+      );
     case "search_web":
       return (
         <ul className="space-y-2 text-sm">
@@ -218,6 +255,8 @@ function Body({ tool }: { tool: ChatTool }) {
 function inputLine(tool: ChatTool): string | null {
   const i: any = tool.input ?? {};
   if (tool.name === "find_leads") return `“${i.prompt}” · limit ${i.limit ?? 10}`;
+  if (tool.name === "find_businesses") return `${i.kind} · ${i.place}`;
+  if (tool.name === "check_sites") return `${i.domains?.length ?? 0} website(s)`;
   if (tool.name === "search_web") return `“${i.query}” · limit ${i.limit ?? 10}`;
   if (tool.name === "read_page") return i.url ?? null;
   if (tool.name === "find_emails") return `${i.lead_ids?.length ?? 0} lead(s)`;
@@ -228,7 +267,7 @@ function inputLine(tool: ChatTool): string | null {
 }
 
 // Cards that are useful at a glance start open. Long text (brief, evidence) starts closed.
-const OPEN_BY_DEFAULT = new Set(["find_leads", "search_web", "add_leads", "find_emails", "list_leads", "save_problems", "save_draft", "save_followup", "save_sample", "check_replies", "get_stats", "list_due_followups", "skip_lead"]);
+const OPEN_BY_DEFAULT = new Set(["find_leads", "find_businesses", "check_sites", "search_web", "add_leads", "find_emails", "list_leads", "save_problems", "save_draft", "save_followup", "save_sample", "check_replies", "get_stats", "list_due_followups", "skip_lead"]);
 
 export function ToolCard({ tool, step }: { tool: ChatTool; step: number }) {
   const running = tool.ok === undefined;

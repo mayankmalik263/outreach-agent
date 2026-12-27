@@ -1,9 +1,11 @@
 import { after } from "next/server";
 import { z } from "zod";
-import { db, getLead, updateLead } from "@/lib/db";
+import { campaignName, db, getLead, updateLead } from "@/lib/db";
+import { blockedBy, gateText, loadBlocklist } from "@/lib/gate";
 import { listProblems, rejectChosenProblem } from "@/lib/problems";
 import { loadSources } from "@/lib/scan";
 import { processQueue } from "@/lib/sender";
+import { isSales } from "@/lib/style";
 
 // Evidence for the dashboard: problem cards, sources, follow-ups, and samples of one lead.
 export async function GET(_request: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -47,8 +49,12 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     if (["sent", "sending"].includes(lead.status) && (patch.subject || patch.body || patch.status === "approved")) {
       return Response.json({ error: "This email is already sent." }, { status: 409 });
     }
-    if (patch.status === "approved" && (!lead.email || !(patch.subject ?? lead.subject) || !(patch.body ?? lead.body))) {
-      return Response.json({ error: "A lead needs an email, a subject, and a body before approval." }, { status: 400 });
+    if (patch.status === "approved") {
+      // The queue runs the same check again when it sends.
+      const blocked = blockedBy(await loadBlocklist(), lead.email, lead.domain);
+      if (blocked) return Response.json({ error: `Not approved: ${blocked} is on the do-not-contact list.` }, { status: 409 });
+      const errors = gateText({ sales: isSales(await campaignName(lead.campaign_id)), to: lead.email, subject: patch.subject ?? lead.subject, body: patch.body ?? lead.body });
+      if (errors.length) return Response.json({ error: `Not approved. ${errors.join(" ")}` }, { status: 400 });
     }
     const approving = patch.status === "approved";
     const stopping = patch.status === "replied" || patch.status === "do_not_contact";

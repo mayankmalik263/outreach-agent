@@ -60,9 +60,22 @@ export function usesEvidence(body: string, problem: Problem): boolean {
   });
 }
 
+// Errors that must never leave the app. save_draft uses them, and so does the gate at send time (gate.ts).
+export function hardErrors(input: { sales: boolean; body: string; subject: string; followup?: boolean }): string[] {
+  const { sales, body, subject, followup } = input;
+  const errors: string[] = [];
+  if (/\[[^\]]+\]|\{[^}]+\}/.test(`${subject}\n${body}`)) errors.push("There is a placeholder like [name] or {company}. Fill it in.");
+  if (sales) {
+    if (!followup && !OPT_OUT.test(body)) errors.push(`Add the opt-out line: "If this is not relevant, reply 'no' and I will not email again."`);
+    const links = body.replace(/\S+@\S+/g, " ").match(LINK) ?? [];
+    if (links.length > 1) errors.push(`${links.length} links found. Use 1 link at most.`);
+  }
+  return errors;
+}
+
 export function checkDraft(input: { campaign: string; subject: string; body: string; problem: Problem | null }): Check {
   const { campaign, subject, body, problem } = input;
-  const errors: string[] = [];
+  const errors = hardErrors({ sales: isSales(campaign), body, subject });
   const warnings: string[] = [];
   const words = countWords(body);
   const text = `${subject}\n${body}`.toLowerCase();
@@ -70,13 +83,9 @@ export function checkDraft(input: { campaign: string; subject: string; body: str
 
   for (const phrase of BANNED) if (text.includes(phrase)) warnings.push(`Banned phrase: "${phrase}". Say it in plain words.`);
   if ((body.match(/—/g) ?? []).length > 1) warnings.push("More than one em dash (—). Use short sentences instead.");
-  if (/\[[^\]]+\]|\{[^}]+\}/.test(body)) errors.push("The body has a placeholder like [name] or {company}. Fill it in.");
 
   if (sales) {
     if (!problem) errors.push("No chosen problem card. Run scan_business and save_problems first.");
-    if (!OPT_OUT.test(body)) errors.push(`Add the opt-out line: "If this is not relevant, reply 'no' and I will not email again."`);
-    const links = body.replace(/\S+@\S+/g, " ").match(LINK) ?? [];
-    if (links.length > 1) errors.push(`${links.length} links found. Use 1 link at most.`);
     if (words < 60 || words > 130) warnings.push(`${words} words. Aim for 60–120.`);
     if (subject !== subject.toLowerCase()) warnings.push("Write the subject in lower case.");
     if (countWords(subject) > 7) warnings.push("Subject has more than 7 words.");

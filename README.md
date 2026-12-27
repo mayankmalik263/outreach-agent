@@ -88,7 +88,11 @@ Claude **cannot** approve or send. The MCP tools stop at `save_draft`. Only the 
 | 📊 | **Stats** | Reply rate by campaign, by problem category, and by confidence. |
 | 🗂️ | **Campaigns as Markdown** | `config/profile.md` (your facts and core pitch), `config/rules.md`, and `config/campaigns/*.md`. Claude reads them before it writes. |
 | ✅ | **One-click approve & send** | The email goes out within about a minute. "Cancel send" stops it before it goes. |
-| 🛡️ | **Account-safe sending** | Daily cap (default 10), 45–90 s spacing, atomic claim (no double sends), duplicate checks, "Do not contact" list. |
+| 🛡️ | **Account-safe sending** | Daily cap (default 10), 45–90 s spacing, atomic claim (no double sends), duplicate checks. |
+| 🕘 | **Office hours only** | Emails go out Monday to Friday, 9:00–17:00 in the recipient's own time zone. An email that is approved at night waits. |
+| 🚦 | **Checks at send time** | Plain code checks each email when you approve it and again before it leaves: opt-out line, one link, no placeholders, valid address, do-not-contact list. "Do not contact" on one person covers the company. |
+| 🛑 | **Bounce stop and pause** | Sending stops when 3 or more of the last 50 emails, and more than 5%, bounce. Only the owner can pause or resume, in the dashboard. |
+| 🗺️ | **Free lead search and website check** | `find_businesses` searches OpenStreetMap. `check_sites` reads home pages for simple facts. Both use no credits. |
 | 🔌 | **Two MCP transports** | Local stdio server for Claude Code / Desktop, and a remote Streamable HTTP endpoint (`/api/mcp`) for the Claude connector. |
 | 🔐 | **Own OAuth 2.1 server** | Dynamic client registration, PKCE (S256), single-use codes, hashed tokens, refresh-token rotation, and an owner consent page. |
 | 👤 | **Owner-only app** | Google sign-in limited to one email address, signed session cookie, and route protection in `proxy.ts`. |
@@ -112,7 +116,7 @@ flowchart LR
         OA["OAuth 2.1 server<br/>/api/oauth/*"]
         D[Dashboard<br/>+ /api/leads]
         Q["/api/queue/tick"]
-        T[mcp-tools.ts<br/>18 tools]
+        T[mcp-tools.ts<br/>20 tools]
     end
 
     subgraph Data
@@ -150,8 +154,8 @@ sequenceDiagram
     API->>DB: set approved, approved_at
     API-->>Dash: 200 (UI updates)
     API->>Q: after(): try the queue now
-    Q->>DB: claim_next_lead(cap, tz)
-    Note over DB: atomic: checks spacing + daily cap,<br/>locks one lead, sets "sending"
+    Q->>DB: oldest approved lead that may go now
+    Note over Q,DB: checks pause, bounce rate, daily cap, blocklist, text, send window,<br/>then claims the slot and the lead (atomic), sets "sending"
     DB-->>Q: lead (or nothing)
     Q->>G: users.messages.send
     G-->>Q: message id, thread id
@@ -214,6 +218,8 @@ stateDiagram-v2
 | `save_problems` | Saves 1–3 problem cards. Every quote must be in the saved source, word for word. | free |
 | `skip_lead` | Skips a lead with a reason (no clear problem, not a fit). | free |
 | `save_draft` | Saves the subject and body for your review, after the style checks. | free |
+| `find_businesses` | Finds local businesses of one kind around a place on OpenStreetMap (18 kinds). Returns companies, not people. | free |
+| `check_sites` | Reads the home page and sitemap of up to 20 websites: tools in use, ads tags, old copyright year, printed emails. | free |
 | `list_leads` | Lists leads with the chosen problem, your notes ("wrong problem"), today's count, the cap, and the queue. | free |
 | `list_due_followups` | Sent leads with no reply after N working days. | free |
 | `save_followup` | Saves one follow-up draft for the same thread. | free |
@@ -241,6 +247,7 @@ outreach-agent/
 │   ├── call-tool.mts           # Calls one tool on a fresh server
 │   ├── test-oauth.mts          # End-to-end connector test (13 checks)
 │   ├── test-chat.mts           # Chat API test (5 checks, 2 real Claude turns)
+│   ├── test-sending.mts        # Offline tests: send window, checks, bounce stop, queue
 │   ├── check-db.mts            # Checks that migration 003 is in place
 │   └── probe-sources.mts       # Phase 0 probe: map, scrape, jobs, Maps, credits
 ├── supabase/
@@ -266,11 +273,12 @@ outreach-agent/
     │       ├── queue/tick/     # sends at most one approved email
     │       ├── leads/[id]/     # detail, edit, approve, skip, wrong problem
     │       ├── followups/[id]/ # edit, approve, cancel a follow-up
+    │       ├── sending/        # pause and resume the queue (owner only)
     │       ├── replies/        # run the reply check
     │       ├── chat/           # chat turn (NDJSON stream), list, open, delete
     │       └── state/          # dashboard data
     └── lib/
-        ├── mcp-tools.ts        # The 18 tools (shared by both MCP transports)
+        ├── mcp-tools.ts        # The 20 tools (shared by both MCP transports)
         ├── leads.ts            # Search, email waterfall, research
         ├── webleads.ts         # Web lead search (local only)
         ├── scan.ts             # Evidence: pages, fingerprints, jobs, reviews
@@ -281,7 +289,12 @@ outreach-agent/
         ├── followups.ts · samples.ts · stats.ts
         ├── firecrawl.ts        # Firecrawl REST client
         ├── gmail.ts            # Google OAuth, Gmail send, thread headers
-        ├── sender.ts           # Queue, daily cap, follow-ups, reply check
+        ├── sender.ts           # Queue, daily cap, pause, bounce stop, follow-ups, reply check
+        ├── window.ts           # Send window in the recipient's time zone
+        ├── gate.ts             # Last check before an email leaves, do-not-contact list
+        ├── signals.ts          # Free facts from page HTML, published emails
+        ├── sitecheck.ts        # Plain reader for public websites
+        ├── businesses.ts       # Free business search (OpenStreetMap)
         ├── oauth.ts            # OAuth 2.1 server logic
         ├── session.ts          # Signed owner session cookie
         ├── brief.ts · db.ts · env.ts
@@ -319,6 +332,9 @@ Copy-Item .env.example .env.local
 | `OWNER_EMAIL` | The one Google account that may sign in |
 | `SESSION_SECRET`, `CRON_SECRET` | Random values (see below) |
 | `APP_TZ` | Time zone for the daily cap, for example `Asia/Kolkata` |
+| `SEND_WINDOW` | Optional. Office hours at the recipient, Monday to Friday. Default `09:00-17:00`. `off` turns it off |
+| `DO_NOT_CONTACT` | Optional. Addresses and domains that must never get an email, separated by commas |
+| `RAMP_START` | Optional, for a new mailbox. First day (`YYYY-MM-DD`): the cap starts at 3 and gains 1 each day, up to `DAILY_CAP` |
 | `SENDER_NAME`, `DAILY_CAP` | Your display name, and the daily limit (default 10, max 50) |
 | `CHAT_MODEL`, `CHAT_DISABLED`, `CHAT_SESSION_DIR` | Optional: the chat model, `1` to turn the chat off, and the folder for chat sessions |
 | `SCRAPLING_DISABLED`, `SCRAPLING_BIN`, `AGENT_REACH_DISABLED`, `AGENT_REACH_BIN` | Optional, local only: turn a tool off, or point at its command |
@@ -405,7 +421,7 @@ Open **http://localhost:3001/chat** (or click **Chat** in the top bar). Write wh
 
 How it works:
 - `/api/chat` runs one Claude Code turn with the **Claude Agent SDK**, on this computer, with your own Claude login. The app has no API key.
-- Claude gets **only** the 18 outreach tools (an in-process MCP server). Built-in tools are off: no files, no shell, no web. Two outreach tools, `search_web` and `read_page`, read public web pages. User settings and plugins are not loaded.
+- Claude gets **only** the 20 outreach tools (an in-process MCP server). Built-in tools are off: no files, no shell, no web. Two outreach tools, `search_web` and `read_page`, read public web pages. User settings and plugins are not loaded.
 - The answer streams to the browser as NDJSON. **Stop** ends the run.
 - Threads and messages are in `chat_threads` and `chat_messages` (migration 004).
 - On Vercel the chat is off (there is no Claude Code login there). Use the connector or run the app locally.
@@ -431,7 +447,7 @@ Before the first use, run `supabase/migrations/004_chat.sql`, and sign in to Cla
 | Token theft from the database | Tokens and codes are stored as SHA-256 hashes; access tokens last 1 hour; refresh tokens rotate |
 | Open redirect | Redirect URIs must be registered and must be `https` (or `localhost`); login only returns to same-site paths |
 | Cross-site form post on consent | `SameSite=Lax` session cookie |
-| Gmail account damage | `gmail.send` and `gmail.metadata` only (no email text is read); daily cap; 45–90 s spacing; atomic `claim_next_lead` stops double sends |
+| Gmail account damage | `gmail.send` and `gmail.metadata` only (no email text is read); daily cap; 45–90 s spacing; atomic claims stop double sends; office-hours window; stop on a high bounce rate |
 | Database exposure | RLS is on with no policies; only the server uses the service-role key |
 | Prompt injection from scraped pages | The evidence pack is marked as data; Scrapling uses `--ai-targeted` (drops hidden text); a problem card needs quotes that really exist in the source |
 | The chat does something you did not want | The chat session has only the outreach tools (no files or shell; web access is only `search_web` and `read_page`, which refuse local addresses), no approve or send tool, and loads no user settings or plugins. API keys and app secrets are removed from the Claude Code process environment |
