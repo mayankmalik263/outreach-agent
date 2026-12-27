@@ -93,6 +93,7 @@
   .sheet .task { padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sheet .cell { width: 100%; height: 43px; padding: 0 10px; border: 0; border-radius: 0; background: none; text-overflow: ellipsis; }
   .sheet .cell:hover { background: var(--inset); }
+  .sheet .cell[aria-invalid="true"] { outline: 2px solid var(--warn); outline-offset: -2px; }
   .sheet .cell:focus { outline: 2px solid var(--ink); outline-offset: -2px; background: var(--card); }
   .sheet .grp td { height: 36px; padding: 0 14px; background: var(--inset); font-weight: 600; text-align: left; }
   .grp b { margin-left: 4px; color: var(--muted); font-weight: 500; }

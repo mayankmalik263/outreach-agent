@@ -140,6 +140,7 @@ function FollowupCard({ f, lead, state, act, open, sending }: Pick<DeskProps, "s
           <>
             <button disabled={busy} onClick={() => void run("approved")} title="It goes out in office hours">{edit ? "Save and approve" : "Approve for later"}</button>
             {edit && <button disabled={busy} onClick={() => void run("save")}>Save</button>}
+            {edit && <button disabled={busy} onClick={() => setEdit(null)}>Discard my text</button>}
             <button disabled={busy} onClick={() => void run("cancelled")}>Drop</button>
           </>
         )}

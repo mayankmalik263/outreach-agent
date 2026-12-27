@@ -24,7 +24,7 @@ function history(d: Detail): { at: string; text: string }[] {
   const out = [{ at: l.created_at, text: `Added${l.source ? ` (${l.source})` : ""}` }];
   if (l.scanned_at) out.push({ at: l.scanned_at, text: "Website checked" });
   if (l.sent_at) out.push({ at: l.sent_at, text: "First email sent" });
-  if (l.replied_at) out.push({ at: l.replied_at, text: "Replied" });
+  if (l.replied_at && l.status !== "sent") out.push({ at: l.replied_at, text: "Replied" });
   for (const f of d.followups) if (f.sent_at) out.push({ at: f.sent_at, text: "Follow-up sent" });
   for (const s of d.samples) if (s.last_viewed_at) out.push({ at: s.last_viewed_at, text: `Sample page opened (${s.views} in total)` });
   for (const a of d.activity) out.push({ at: a.created_at, text: `${a.who === "claude" ? "Claude" : "You"}: ${a.label}${a.undone_at ? " (undone)" : ""}` });

@@ -1,7 +1,7 @@
 // Problem cards: the repeatable manual task that each email is about.
 // The server checks every quote against the saved source text, so Claude cannot invent evidence.
 import { z } from "zod";
-import { db, getLead, updateLead, type Evidence, type LeadSource, type Problem } from "./db";
+import { db, getLead, isLocked, updateLead, type Evidence, type LeadSource, type Problem } from "./db";
 import { loadSources } from "./scan";
 
 export const ProblemInput = z.object({
@@ -56,6 +56,7 @@ export async function saveProblems(
   chosenIndex?: number,
 ): Promise<{ saved: Problem[]; chosen: Problem }> {
   const lead = await getLead(leadId);
+  if (isLocked(lead)) throw new Error("An email to this lead is approved or already went out (or it is blocked), so its problem card stays.");
   const sources = await loadSources(leadId);
   if (!sources.length) throw new Error("This lead has no saved sources. Run scan_business first.");
   const byRef = new Map(sources.map((s) => [s.ref, s]));
@@ -80,8 +81,8 @@ export async function saveProblems(
       : problems.map((p, i) => ({ i, r: RANK[p.confidence] })).sort((a, b) => a.r - b.r || a.i - b.i)[0].i;
 
   // A new set of cards replaces the old ones. Cards Mayank rejected stay, so they are not picked again.
-  await updateLead(lead, { problem_id: null });
-  await db().from("lead_problems").delete().eq("lead_id", leadId).eq("rejected", false);
+  // The old cards go last, so an error never leaves the lead without a card.
+  const old = (await listProblems(leadId)).filter((p) => !p.rejected).map((p) => p.id);
   const { data, error } = await db()
     .from("lead_problems")
     .insert(
@@ -103,7 +104,13 @@ export async function saveProblems(
   if (error) throw new Error(`Could not save problems: ${error.message}`);
   const saved = data as Problem[];
   const chosen = saved.find((p) => p.chosen)!;
-  await updateLead(lead, { problem_id: chosen.id, note: null });
+  try {
+    await updateLead(lead, { problem_id: chosen.id, note: null });
+  } catch (e) {
+    await db().from("lead_problems").delete().in("id", saved.map((p) => p.id));
+    throw e;
+  }
+  if (old.length) await db().from("lead_problems").delete().in("id", old);
   return { saved, chosen };
 }
 

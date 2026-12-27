@@ -186,6 +186,8 @@ export async function* chatTurn(input: { threadId?: string | null; message: stri
   const text = input.message.trim();
   const about = (input.leadIds?.length ? await selectedLeads(input.leadIds) : "") + (await liveNumbers());
   let thread: ChatThread;
+  // After Stop, the last answer needs a moment to be saved.
+  for (let i = 0; input.threadId && running.has(input.threadId) && i < 40; i++) await new Promise((r) => setTimeout(r, 250));
   if (input.threadId) {
     const found = await getThread(input.threadId);
     if (!found) throw new Error("This chat no longer exists.");
@@ -217,6 +219,7 @@ export async function* chatTurn(input: { threadId?: string | null; message: stri
       abort.abort();
     };
     input.signal.addEventListener("abort", onAbort, { once: true });
+    if (input.signal.aborted) onAbort(); // Stop came before the listener.
 
     const [prompt, cwd] = await Promise.all([systemPrompt(), sessionDir()]);
     const run = (resume: string | null, promptText: string) => {
@@ -245,7 +248,7 @@ export async function* chatTurn(input: { threadId?: string | null; message: stri
     let attempt = 0;
     let resume = thread.session_id;
     let promptText = text + about;
-    while (attempt < 2) {
+    while (attempt < 2 && !stopped) {
       attempt++;
       let gotOutput = false;
       try {
@@ -319,19 +322,21 @@ export async function* chatTurn(input: { threadId?: string | null; message: stri
       if (!error.includes("claude auth login")) error = loginProblem(error) ?? error;
       yield { type: "error", message: error };
     }
-  } finally {
-    running.delete(thread.id);
   }
 
-  for (const t of tools.values()) if (t.ok === undefined) Object.assign(t, { ok: false, result: "Stopped before it finished." });
-  // The app shows its own numbers under each answer. They come from the database, not from Claude.
-  const counts = await deskCounts().catch(() => undefined);
-  const meta = { duration_ms: Date.now() - started, turns, cost_usd: cost, parts, counts, ...(error ? { error } : {}), ...(stopped ? { stopped: true } : {}) };
-  const { data: saved } = await db()
-    .from("chat_messages")
-    .insert({ thread_id: thread.id, role: "assistant", content: answer, tools: [...tools.values()], meta })
-    .select("*")
-    .single();
-  await db().from("chat_threads").update({ session_id: sessionId, updated_at: new Date().toISOString() }).eq("id", thread.id);
-  if (saved) yield { type: "done", message: saved as ChatMessage };
+  try {
+    for (const t of tools.values()) if (t.ok === undefined) Object.assign(t, { ok: false, result: "Stopped before it finished." });
+    // The app shows its own numbers under each answer. They come from the database, not from Claude.
+    const counts = await deskCounts().catch(() => undefined);
+    const meta = { duration_ms: Date.now() - started, turns, cost_usd: cost, parts, counts, ...(error ? { error } : {}), ...(stopped ? { stopped: true } : {}) };
+    const { data: saved } = await db()
+      .from("chat_messages")
+      .insert({ thread_id: thread.id, role: "assistant", content: answer, tools: [...tools.values()], meta })
+      .select("*")
+      .single();
+    await db().from("chat_threads").update({ session_id: sessionId, updated_at: new Date().toISOString() }).eq("id", thread.id);
+    if (saved) yield { type: "done", message: saved as ChatMessage };
+  } finally {
+    running.delete(thread.id); // Only now: the next message needs the saved session.
+  }
 }

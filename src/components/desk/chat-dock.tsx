@@ -102,6 +102,7 @@ export function ChatDock({ ref, act, log, selected, clearSelected, onChange, tal
   const [loadError, setLoadError] = useState<string | null>(null);
   const [only, setOnly] = useState<string[] | null>(null); // one draft from Review, in place of the ticked leads
   const abortRef = useRef<AbortController | null>(null);
+  const opened = useRef(0); // a slow answer for an older click must not replace the chat on the screen
   const feedRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const about = only ?? [...selected];
@@ -135,12 +136,15 @@ export function ChatDock({ ref, act, log, selected, clearSelected, onChange, tal
 
   async function openThread(id: string) {
     if (busy) return;
+    const turn = ++opened.current;
     setThreadId(id || null);
     setMessages([]);
     setTab("chat");
     if (!id) return inputRef.current?.focus();
     const res = await fetch(`/api/chat/${id}`, { cache: "no-store" });
-    if (res.ok) setMessages(((await res.json()) as { messages: ChatMessage[] }).messages.map(toView));
+    if (!res.ok) return;
+    const { messages } = (await res.json()) as { messages: ChatMessage[] };
+    if (turn === opened.current) setMessages(messages.map(toView));
   }
 
   async function removeThread() {
@@ -171,6 +175,7 @@ export function ChatDock({ ref, act, log, selected, clearSelected, onChange, tal
   async function send(text: string, about: string[]) {
     const message = text.trim();
     if (!message || busy) return;
+    opened.current++;
     setInput("");
     setOnly(null); // the next message is not about this lead
     setTab("chat");

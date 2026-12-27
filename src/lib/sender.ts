@@ -161,8 +161,21 @@ async function claimSlot(): Promise<boolean> {
   return Boolean(data?.length);
 }
 
-// Moves one row to sending. Returns false if it was cancelled, sent or changed in the meantime.
-async function claimRow(table: "leads" | "followups", id: string, updatedAt: string, from = "approved"): Promise<boolean> {
+// Emails of today and the ones that leave right now. It reads "sending" first: a row that moves to "sent"
+// between the two reads counts twice, never zero times.
+async function overCap(): Promise<boolean> {
+  let sending = 0;
+  for (const t of ["leads", "followups"] as const) {
+    const { count, error } = await db().from(t).select("id", { count: "exact", head: true }).eq("status", "sending");
+    if (error) throw new Error(error.message);
+    sending += count ?? 0;
+  }
+  return sending + (await sentToday()) > dailyCap();
+}
+
+// Moves one row to sending. "changed": it was cancelled, sent or changed in the meantime.
+// "full": two sends at the same time wanted the last place of the day, so this one goes back.
+async function claimRow(table: "leads" | "followups", id: string, updatedAt: string, from = "approved"): Promise<"ok" | "changed" | "full"> {
   const { data, error } = await db()
     .from(table)
     .update({ status: "sending", updated_at: now() })
@@ -171,7 +184,10 @@ async function claimRow(table: "leads" | "followups", id: string, updatedAt: str
     .eq("updated_at", updatedAt)
     .select("id");
   if (error) throw new Error(`Queue error: ${error.message}`);
-  return Boolean(data?.length);
+  if (!data?.length) return "changed";
+  if (!(await overCap().catch(() => true))) return "ok";
+  await db().from(table).update({ status: from, updated_at: updatedAt }).eq("id", id).eq("status", "sending");
+  return "full";
 }
 
 async function rejectLead(lead: Lead, blocked: string | null, errors: string[]) {
@@ -251,7 +267,7 @@ export async function processQueue(): Promise<{ sent: Lead | null; failed: Lead 
   if (!(await gmailReady())) return nothing;
   if (!(await claimSlot())) return nothing;
   const claimed = lead ? await claimRow("leads", lead.id, lead.updated_at) : await claimRow("followups", followup!.id, followup!.updated_at);
-  if (!claimed) return nothing;
+  if (claimed !== "ok") return nothing;
   const out = lead ? await sendFirst(lead) : await sendFollowup(followup!);
   const who = out.sent ?? out.failed;
   if (who) await note("app", `${outcome(out)} the ${lead ? "email" : "follow-up"} to ${who.company || who.full_name}`);
@@ -273,57 +289,63 @@ export async function sendNow(items: SendItem[], gapMs = 1500): Promise<SendNowR
   if (!(await gmailReady())) throw new Error("Nothing was sent. Gmail is not connected. Click Connect Gmail first.");
   const blocklist = await loadBlocklist();
   for (const [i, item] of items.entries()) {
-    if ((await sentToday()) >= dailyCap()) {
-      const left = items.length - i;
-      out.problems.push(`${left} not sent: the limit of ${dailyCap()} emails a day is reached.`);
-      break;
+    try {
+      if (out.sent.length) await new Promise((r) => setTimeout(r, gapMs));
+      // You can press Pause while this runs.
+      const stop = i ? await pauseReason() : null;
+      if (stop || (await sentToday()) >= dailyCap()) {
+        out.problems.push(`${items.length - i} not sent: ${stop ?? `the limit of ${dailyCap()} emails a day is reached.`}`);
+        break;
+      }
+      const isLead = item.kind === "lead";
+      let f: Followup | null = null;
+      if (!isLead) {
+        const { data, error } = await db().from("followups").select("*").eq("id", item.id).single();
+        if (error) throw new Error(error.message);
+        f = data as Followup;
+      }
+      const lead = await getLead(isLead ? item.id : f!.lead_id);
+      const name = lead.company || lead.full_name || lead.email || "a lead";
+      const row = f ?? lead;
+      const fail = (why: string) => out.problems.push(`${name}: ${why}`);
+      if (row.sent_at || !["drafted", "approved", "failed"].includes(row.status)) {
+        fail(f ? `the follow-up is already ${f.status}.` : `it is in ${stageOf(lead)}.`);
+        continue;
+      }
+      if (maybeSent(row)) {
+        fail(MAYBE_SENT);
+        continue;
+      }
+      if (Date.parse(row.updated_at) !== Date.parse(item.seen)) {
+        fail("it changed since you looked at it. Read it again.");
+        continue;
+      }
+      if (f && (lead.status !== "sent" || lead.deal_stage)) {
+        fail("follow-ups go only to people who did not reply.");
+        continue;
+      }
+      const blocked = blockedBy(blocklist, lead.email, lead.domain);
+      const errors = blocked
+        ? [`${blocked} is on the do-not-contact list.`]
+        : gateText({ sales: isSales(await campaignName(lead.campaign_id)), to: lead.email, subject: lead.subject, body: f ? f.body : lead.body, followup: Boolean(f) });
+      const twin = f ? null : await sameAddress(lead, false);
+      if (twin) errors.unshift(twin);
+      if (errors.length) {
+        fail(errors.join(" "));
+        continue;
+      }
+      const claim = await claimRow(isLead ? "leads" : "followups", item.id, row.updated_at, row.status);
+      if (claim !== "ok") {
+        fail(claim === "full" ? "another send took the last place of today's limit. Try again in a moment." : "something changed it a moment ago. Look at it again.");
+        continue;
+      }
+      const r = f ? await sendFollowup(f) : await sendFirst(lead);
+      await note(r.sent ? "you" : "app", `${outcome(r)} the ${f ? "follow-up" : "email"} to ${name}${r.sent ? " now" : ""}`);
+      if (r.sent) out.sent.push(name);
+      else fail(r.failed?.error ?? "Gmail did not accept it.");
+    } catch (e) {
+      out.problems.push(why(e)); // The emails before this one left, so the result must still show them.
     }
-    if (out.sent.length) await new Promise((r) => setTimeout(r, gapMs));
-    const isLead = item.kind === "lead";
-    let f: Followup | null = null;
-    if (!isLead) {
-      const { data, error } = await db().from("followups").select("*").eq("id", item.id).single();
-      if (error) throw new Error(error.message);
-      f = data as Followup;
-    }
-    const lead = await getLead(isLead ? item.id : f!.lead_id);
-    const name = lead.company || lead.full_name || lead.email || "a lead";
-    const row = f ?? lead;
-    const fail = (why: string) => out.problems.push(`${name}: ${why}`);
-    if (row.sent_at || !["drafted", "approved", "failed"].includes(row.status)) {
-      fail(f ? `the follow-up is already ${f.status}.` : `it is in ${stageOf(lead)}.`);
-      continue;
-    }
-    if (maybeSent(row)) {
-      fail(MAYBE_SENT);
-      continue;
-    }
-    if (Date.parse(row.updated_at) !== Date.parse(item.seen)) {
-      fail("it changed since you looked at it. Read it again.");
-      continue;
-    }
-    if (f && (lead.status !== "sent" || lead.deal_stage)) {
-      fail("follow-ups go only to people who did not reply.");
-      continue;
-    }
-    const blocked = blockedBy(blocklist, lead.email, lead.domain);
-    const errors = blocked
-      ? [`${blocked} is on the do-not-contact list.`]
-      : gateText({ sales: isSales(await campaignName(lead.campaign_id)), to: lead.email, subject: lead.subject, body: f ? f.body : lead.body, followup: Boolean(f) });
-    const twin = f ? null : await sameAddress(lead, false);
-    if (twin) errors.unshift(twin);
-    if (errors.length) {
-      fail(errors.join(" "));
-      continue;
-    }
-    if (!(await claimRow(isLead ? "leads" : "followups", item.id, row.updated_at, row.status))) {
-      fail("something changed it a moment ago. Look at it again.");
-      continue;
-    }
-    const r = f ? await sendFollowup(f) : await sendFirst(lead);
-    await note(r.sent ? "you" : "app", `${outcome(r)} the ${f ? "follow-up" : "email"} to ${name}${r.sent ? " now" : ""}`);
-    if (r.sent) out.sent.push(name);
-    else fail(r.failed?.error ?? "Gmail did not accept it.");
   }
   // The normal queue waits its usual time after this.
   if (out.sent.length) await db().from("app_state").update({ value: new Date(Date.now() + 60_000).toISOString() }).eq("key", "next_send_at");
@@ -343,6 +365,7 @@ export async function checkReplies(limit = 60): Promise<ReplyCheck> {
   if (!canReadMetadata(account)) {
     return { checked: 0, replied: [], bounced: [], skipped: "Reconnect Gmail in the dashboard to allow the reply check." };
   }
+  if (!(await gmailReady())) return { checked: 0, replied: [], bounced: [], skipped: "Nothing was checked. The Gmail connection ended. Click Connect again." };
   const me = account!.email.toLowerCase();
   const { data, error } = await db()
     .from("leads")
@@ -353,13 +376,16 @@ export async function checkReplies(limit = 60): Promise<ReplyCheck> {
     .limit(limit);
   if (error) throw new Error(error.message);
   const out: ReplyCheck = { checked: 0, replied: [], bounced: [] };
+  let problem = "";
   for (const lead of data as Lead[]) {
     try {
       const msgs = await threadMessages(lead.gmail_thread_id!);
       out.checked++;
       const other = msgs.filter((m) => !m.from.toLowerCase().includes(me));
       const bounce = other.find((m) => BOUNCE.test(m.from));
-      const reply = other.find((m) => !BOUNCE.test(m.from));
+      const replies = other.filter((m) => !BOUNCE.test(m.from));
+      // A sent lead that still has a reply date: you moved it back, so that message (an auto-reply) does not count.
+      const reply = replies[replies.findIndex((m) => m.date === Date.parse(lead.replied_at ?? "")) + 1];
       const patch: Partial<Lead> = { reply_checked_at: now() };
       if (reply) {
         Object.assign(patch, { status: "replied", replied_at: new Date(reply.date || Date.now()).toISOString() });
@@ -381,9 +407,10 @@ export async function checkReplies(limit = 60): Promise<ReplyCheck> {
       }
     } catch (e) {
       if (/Reconnect Gmail/.test(String(e))) throw e;
-      // One thread failed (for example, deleted). Check the rest.
+      problem = why(e); // One thread failed (for example, deleted). Check the rest.
     }
   }
+  if (!out.checked && problem) out.skipped = `Nothing was checked. ${problem}`;
   return out;
 }
 

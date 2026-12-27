@@ -145,7 +145,7 @@ async function moveStage(lead: Lead, to: Stage) {
   else if (to === "Skipped") patch = { status: "skipped", error: null };
   else if (to === "Drafted") patch = { status: "drafted", error: null };
   else if (to === "Found") patch = { status: lead.email ? "ready" : "new", error: null };
-  else if (to === "Contacted") patch = { status: "sent", sent_at: lead.sent_at ?? lead.updated_at, error: null, replied_at: null, ...clear };
+  else if (to === "Contacted") patch = { status: "sent", sent_at: lead.sent_at ?? lead.updated_at, error: null, ...clear }; // replied_at stays: checkReplies() then knows which message you rejected.
   else if (to === "Lost") patch = { deal_stage: "lost" };
   else patch = { status: "replied", replied_at: lead.replied_at ?? now(), error: null, ...(deal ? { deal_stage: deal } : clear) };
   if (!(await patchLead(lead, patch))) throw new Error(CHANGED);
@@ -182,7 +182,7 @@ export async function runDesk(a: DeskAction): Promise<DeskResult> {
             if (!lead) continue;
             const ready = ["drafted", "failed"].includes(lead.status) && !lead.sent_at && !maybeSent(lead);
             const errors = maybeSent(lead) ? [lead.error!] : !ready ? [`It is in ${stageOf(lead)}, not a draft.`] : Date.parse(lead.updated_at) !== Date.parse(item.seen) ? ["It changed since you looked at it. Read it again."] : await approvalErrors(lead, list);
-            if (!errors.length && !(await patchLead(lead, { status: "approved", approved_at: now(), error: null } as Partial<Lead>))) errors.push(CHANGED);
+            if (!errors.length && !(await patchLead(lead, { status: "approved", approved_at: now(), error: null, ...(lead.send_after ? { send_after: null } : {}) } as Partial<Lead>))) errors.push(CHANGED);
             if (errors.length) problems.push(`${nameOf(lead)}: ${errors.join(" ")}`);
             else {
               done++;
@@ -298,7 +298,7 @@ async function changeFollowup(a: Extract<DeskAction, { do: "followup" }>): Promi
   const f = data as Followup;
   const lead = await getLead(f.lead_id);
   if (["sent", "sending", "cancelled"].includes(f.status)) throw new Error(`This follow-up is already ${f.status}.`);
-  if (Date.parse(f.updated_at) !== Date.parse(a.seen)) throw new Error("This follow-up changed since you looked at it. Read it again.");
+  if (Date.parse(f.updated_at) !== Date.parse(a.seen)) throw new Error(a.body ? "Claude or the app changed this follow-up while you typed. Copy your text, press Discard my text, and look at the new version." : "This follow-up changed since you looked at it. Read it again.");
   if (a.body && f.status === "approved") throw new Error("Cancel the send first, then change the text.");
   if (maybeSent(f) && !["drafted", "cancelled"].includes(a.to)) throw new Error(f.error!);
   const body = a.body ?? f.body;

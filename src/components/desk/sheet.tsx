@@ -27,6 +27,7 @@ const valueOf = (l: Lead, c: Col, card?: Card): string =>
 function Cell({ value, label, placeholder, col, onSave }: { value: string; label: string; placeholder?: string; col: string; onSave: (v: string) => Promise<boolean> }) {
   // Your text stays in the cell while you type, also when Claude changes this lead.
   const [text, setText] = useState<string | null>(null);
+  const [bad, setBad] = useState(false); // not saved: the text stays, so you can correct it
   const cancel = useRef(false);
   function onKey(e: KeyboardEvent<HTMLInputElement>) {
     const el = e.currentTarget;
@@ -49,14 +50,16 @@ function Cell({ value, label, placeholder, col, onSave }: { value: string; label
       title={value}
       aria-label={label}
       placeholder={placeholder}
-      onFocus={() => setText(value)}
+      aria-invalid={bad}
+      onFocus={() => setText((t) => t ?? value)}
       onChange={(e) => setText(e.target.value)}
       onKeyDown={onKey}
       onBlur={async () => {
         const changed = !cancel.current && text !== null && text.trim() !== value.trim();
         cancel.current = false;
-        if (changed) await onSave(text);
-        setText(null);
+        const saved = !changed || (await onSave(text));
+        setBad(!saved);
+        if (saved) setText(null);
       }}
     />
   );

@@ -89,11 +89,17 @@ export async function undoActivity(id: string): Promise<{ undone: number; kept: 
     // Someone changed it later, or the email left: keep the newer state.
     if (!row || Object.keys(c.after).some((k) => !same(row[k], c.after[k]))) continue;
     if (GONE.includes(row.status) && ["subject", "body", "email"].some((k) => k in c.after)) continue;
+    if (!c.before && c.table === "followups") {
+      // "cancelled" would use up this step of the sequence. A draft that you edited stays.
+      if (row.updated_at !== row.created_at) continue;
+      const { data: gone } = await db().from("followups").delete().eq("id", c.id).eq("updated_at", row.updated_at).select("id");
+      if (gone?.length) undone++;
+      continue;
+    }
     let patch: Row;
     // You approved the text and the address that you saw. With another text or address, it needs a new approval.
     const unapprove = row.status === "approved" && ["subject", "body", "email"].some((k) => k in c.after);
     if (c.before) patch = { ...c.before, ...(unapprove || c.before.status === "approved" || c.before.status === "sending" ? { status: "drafted" } : {}) };
-    else if (c.table === "followups") patch = { status: "cancelled" };
     else patch = { status: "skipped", error: `${MARK}${row.status}.` };
     const { data: done, error: e } = await db().from(c.table).update({ ...patch, updated_at: now }).eq("id", c.id).eq("updated_at", row.updated_at).select("id");
     if (e || !done?.length) continue;

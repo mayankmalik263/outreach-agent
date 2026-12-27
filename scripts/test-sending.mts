@@ -465,6 +465,118 @@ const said = (p: Promise<any>) => p.then((r) => r.message as string, (e) => `ERR
     await processQueue();
     check("undo of the text takes the approval back", [/draft again/.test(undo.message), t.leads[0].status, /^Old/.test(t.leads[0].body), outbox.length], [true, "drafted", true, 0]);
   }
+  {
+    const { outbox, t } = setup([lead("p1"), lead("p2"), lead("p3")]);
+    during((u) => u.includes("messages/send"), async () => void (await setPaused(true)));
+    const r = await sendNow(t.leads.map((l) => item(l)), 0);
+    check("Pause stops a running Send all", [r.sent.length, r.problems, outbox.length], [1, ["2 not sent: You paused sending."], 1]);
+  }
+  {
+    const { outbox, t } = setup([lead("e1"), lead("e3")]);
+    const r = await sendNow([item(t.leads[0]), { kind: "lead", id: "gone", seen: "x" }, item(t.leads[1])], 0);
+    check("an error in Send all keeps the result and the rest", [r.sent.length, r.problems.length, outbox.length], [2, 1, 2]);
+  }
+  {
+    process.env.DAILY_CAP = "1";
+    const { outbox, t } = setup([lead("c1"), lead("c2")]);
+    const seen = t.leads.map((l) => item(l));
+    await Promise.all(seen.map((x) => sendNow([x], 0)));
+    const both = outbox.length;
+    for (const x of seen) await sendNow([x], 0);
+    check("two sends at the same time keep the daily limit", [both <= 1, outbox.length, t.leads.filter((l) => l.status === "approved").length], [true, 1, 1]);
+    process.env.DAILY_CAP = "10";
+  }
+  {
+    const old = { id: "f1", lead_id: "ff", body: good, status: "failed", error: "Gmail send failed: x", sent_at: null, updated_at: ago(9), created_at: ago(9) };
+    const { t } = setup([lead("ff", { status: "sent", sent_at: ago(60 * 24 * 14), gmail_thread_id: "t1" })], [old]);
+    const due = (await dueFollowups()).length;
+    const text = "Your careers page still asks people to send a CV by email. I made a short sample page that reads each CV and fills the sheet for you. Shall I send the link? Reply 'no' and I will not write again.";
+    await claude("save_followup", { lead_id: "ff", body: text });
+    check("a failed follow-up is replaced, not doubled", [due, t.followups.length, t.followups[0].id, t.followups[0].status, t.followups[0].body], [0, 1, "f1", "drafted", text]);
+    t.followups.length = 0;
+    await claude("save_followup", { lead_id: "ff", body: text });
+    await runDesk({ do: "undo", id: t.activity.at(-1)!.id });
+    check("undo of a new follow-up does not use up the step", [t.followups.length, (await dueFollowups()).length], [0, 1]);
+    await claude("save_followup", { lead_id: "ff", body: text });
+    t.followups[0].updated_at = new Date(Date.now() + 1000).toISOString();
+    await said(runDesk({ do: "undo", id: t.activity.at(-1)!.id }));
+    check("undo keeps a follow-up that you edited", t.followups.length, 1);
+  }
+  {
+    const { t } = setup([lead("day", { status: "drafted", send_after: new Date(Date.now() + 5 * 86_400_000).toISOString() })]);
+    await runDesk({ do: "approve", items: [{ id: "day", seen: t.leads[0].updated_at }] });
+    check("a new approval forgets the old calendar day", [t.leads[0].status, t.leads[0].send_after], ["approved", null]);
+  }
+  {
+    const { checkReplies } = await import("../src/lib/sender");
+    const { t } = setup([lead("auto", { status: "sent", sent_at: ago(99), gmail_thread_id: "auto" })]);
+    t.gmail_accounts[0].scopes = google.scope;
+    const dates = [Date.now() - 50_000];
+    const real = globalThis.fetch;
+    let down = false;
+    globalThis.fetch = (async (input: any, init: any = {}) => {
+      if (!String(input).includes("/threads/")) return real(input, init);
+      return down ? Response.json({ error: { message: "Backend error" } }, { status: 500 }) : Response.json({ messages: dates.map((d) => ({ id: "x", internalDate: String(d), payload: { headers: [{ name: "From", value: "them@x.in" }] } })) });
+    }) as typeof fetch;
+    await checkReplies();
+    const first = t.leads[0].status;
+    await runDesk({ do: "stage", id: "auto", to: "Contacted" });
+    await checkReplies();
+    const kept = t.leads[0].status;
+    dates.push(Date.now());
+    await checkReplies();
+    check("a rejected auto-reply stays rejected, a new reply counts", [first, kept, t.leads[0].status], ["replied", "sent", "replied"]);
+    t.leads[0].status = "sent";
+    down = true;
+    const bad = await checkReplies();
+    google.expired = true;
+    const ended = await checkReplies();
+    google.expired = false;
+    globalThis.fetch = real;
+    check("the reply check says why it checked nothing", [/Backend error/.test(bad.skipped ?? ""), /connection ended/.test(ended.skipped ?? ""), await gmailExpired()], [true, true, true]);
+  }
+  {
+    const quote = "send your order on WhatsApp";
+    const cards = (id: string) => [{ id: "old", lead_id: id, task: "Old task", evidence: [], confidence: "high", chosen: true, rejected: false }];
+    const problems = [{ task: "The team types each order into a sheet by hand", evidence: [{ source_id: "S1", quote }], confidence: "high", fix: "An order page that fills the sheet" }];
+    const start = (status: string) => {
+      const { t } = setup([lead("pc", { status, problem_id: "old" })]);
+      t.lead_sources = [{ id: "s", lead_id: "pc", ref: "S1", kind: "page", url: null, title: null, excerpt: `Please ${quote} before noon.` }];
+      t.lead_problems = cards("pc");
+      return t;
+    };
+    let t = start("sent");
+    const refused = await claude("save_problems", { lead_id: "pc", problems });
+    const sent = [/stays/.test(refused), t.lead_problems.map((p) => p.id)];
+    t = start("ready");
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (input: any, init: any = {}) => (String(input.url ?? input).includes("/lead_problems") && init.method === "POST" ? Response.json({ message: "no connection" }, { status: 500 }) : real(input, init))) as typeof fetch;
+    await claude("save_problems", { lead_id: "pc", problems });
+    globalThis.fetch = real;
+    const failedSave = [t.lead_problems.length, t.leads[0].problem_id];
+    await claude("save_problems", { lead_id: "pc", problems });
+    check("problem cards: kept after a send and after an error, replaced when saved", [sent, failedSave, t.lead_problems.length, t.leads[0].problem_id === t.lead_problems[0].id], [[true, ["old"]], [1, "old"], 1, true]);
+  }
+  {
+    // Both turns are stopped before Claude starts, so this never runs the real Claude.
+    const { chatTurn } = await import("../src/lib/chat");
+    const { t } = setup([]);
+    const stop = new AbortController();
+    stop.abort();
+    const one = chatTurn({ message: "first", signal: stop.signal });
+    const thread = ((await one.next()).value as any).thread.id;
+    const two = chatTurn({ threadId: thread, message: "second", signal: stop.signal });
+    const waits = two.next();
+    let started = false;
+    void waits.then(() => (started = true));
+    await new Promise((r) => setTimeout(r, 400));
+    const early = started;
+    while (!(await one.next()).done);
+    await waits;
+    while (!(await two.next()).done);
+    const answers = t.chat_messages.filter((m) => m.role === "assistant");
+    check("Stop in the first moment stops Claude, and the next message waits for the save", [early, answers.map((m) => [m.content, m.meta.stopped])], [false, [["", true], ["", true]]]);
+  }
 }
 
 console.log(failed ? `\n${failed} test(s) failed.` : "\nAll tests passed. No email was sent.");
